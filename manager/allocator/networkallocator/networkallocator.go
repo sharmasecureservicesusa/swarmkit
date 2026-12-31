@@ -1,6 +1,8 @@
 package networkallocator
 
 import (
+	"context"
+
 	"github.com/moby/swarmkit/v2/api"
 )
 
@@ -61,10 +63,6 @@ type NetworkAllocator interface {
 	// virtual IP and ports associated with the service.
 	DeallocateService(s *api.Service) error
 
-	// HostPublishPortsNeedUpdate returns true if the passed service needs
-	// allocations for its published ports in host (non ingress) mode
-	HostPublishPortsNeedUpdate(s *api.Service) bool
-
 	//
 	// Task Allocation
 	//
@@ -89,6 +87,56 @@ type NetworkAllocator interface {
 
 	// IsAttachmentAllocated If lb endpoint is allocated on the node
 	IsAttachmentAllocated(node *api.Node, networkAttachment *api.NetworkAttachment) bool
+}
+
+// OnGetNetworker is an optional interface that [NetworkAllocator] may implement
+// to customize the Control API response for GetNetwork and ListNetworks requests.
+type OnGetNetworker interface {
+	// OnGetNetwork is called with a copy of the network object that will be
+	// returned in a GetNetwork or ListNetworks Control API response. Any
+	// modifications to the network object will be reflected in the
+	// response. The modified network object will not be persisted to the
+	// store. Errors returned will be bubbled up to the Control API client.
+	//
+	// The appdataTypeURL and appdata parameters are set to the TypeUrl and
+	// value, respectively, of the appdata field in the ListNetworks or
+	// GetNetwork Control API request.
+	//
+	// The network may not have been allocated at the time of the call.
+	// Calling OnGetNetwork with an unallocated network should not be an
+	// error.
+	//
+	// This method may be called concurrently from multiple goroutines.
+	OnGetNetwork(ctx context.Context, network *api.Network, appdataTypeURL string, appdata []byte) error
+}
+
+// Config is used to store network related cluster config in the Manager.
+type Config struct {
+	// DefaultAddrPool specifies default subnet pool for global scope networks
+	DefaultAddrPool []string
+
+	// SubnetSize specifies the subnet size of the networks created from
+	// the default subnet pool
+	SubnetSize uint32
+
+	// VXLANUDPPort specifies the UDP port number for VXLAN traffic
+	VXLANUDPPort uint32
+}
+
+// DriverValidator validates whether a network driver spec is supported by the
+// network provider.
+type DriverValidator interface {
+	ValidateNetworkDriver(*api.Driver) error
+	ValidateIngressNetworkDriver(*api.Driver) error
+	ValidateIPAMDriver(*api.Driver) error
+}
+
+// Provider provides network allocation functionality.
+type Provider interface {
+	DriverValidator
+	PredefinedNetworks() []PredefinedNetworkData
+	SetDefaultVXLANUDPPort(uint32) error
+	NewAllocator(*Config) (NetworkAllocator, error)
 }
 
 // IsIngressNetwork check if the network is an ingress network

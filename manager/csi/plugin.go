@@ -4,12 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
-	"google.golang.org/grpc"
+	"net"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	"github.com/docker/docker/pkg/plugingetter"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
 	"github.com/moby/swarmkit/v2/api"
+	"github.com/moby/swarmkit/v2/internal/csi/capability"
+	"github.com/moby/swarmkit/v2/log"
+	mobyplugin "github.com/moby/swarmkit/v2/node/plugin"
 )
 
 // Plugin is the interface for a CSI controller plugin.
@@ -26,6 +32,7 @@ type Plugin interface {
 	UnpublishVolume(context.Context, *api.Volume, string) error
 	AddNode(swarmID, csiID string)
 	RemoveNode(swarmID string)
+	Addr() net.Addr
 }
 
 // plugin represents an individual CSI controller plugin
@@ -36,6 +43,7 @@ type plugin struct {
 
 	// socket is the unix socket to connect to this plugin at.
 	socket string
+	addr   net.Addr
 
 	// provider is the SecretProvider, which allows retrieving secrets for CSI
 	// calls.
@@ -70,12 +78,13 @@ type plugin struct {
 // the same object. By taking both parts here, we can push off the work of
 // assuring that the given plugin implements the PluginAddr interface without
 // having to typecast in this constructor.
-func NewPlugin(pc plugingetter.CompatPlugin, pa plugingetter.PluginAddr, provider SecretProvider) Plugin {
+func NewPlugin(p mobyplugin.AddrPlugin, provider SecretProvider) Plugin {
 	return &plugin{
-		name: pc.Name(),
+		name: p.Name(),
 		// TODO(dperny): verify that we do not need to include the Network()
 		// portion of the Addr.
-		socket:     fmt.Sprintf("%s://%s", pa.Addr().Network(), pa.Addr().String()),
+		socket:     fmt.Sprintf("%s://%s", p.Addr().Network(), p.Addr().String()),
+		addr:       p.Addr(),
 		provider:   provider,
 		swarmToCSI: map[string]string{},
 		csiToSwarm: map[string]string{},
@@ -85,7 +94,7 @@ func NewPlugin(pc plugingetter.CompatPlugin, pa plugingetter.PluginAddr, provide
 // connect is a private method that initializes a gRPC ClientConn and creates
 // the IdentityClient and ControllerClient.
 func (p *plugin) connect(ctx context.Context) error {
-	cc, err := grpc.DialContext(ctx, p.socket, grpc.WithInsecure())
+	cc, err := grpc.DialContext(ctx, p.socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return err
 	}
@@ -156,7 +165,7 @@ func (p *plugin) init(ctx context.Context) error {
 // CreateVolume wraps and abstracts the CSI CreateVolume logic and returns
 // the volume info, or an error.
 func (p *plugin) CreateVolume(ctx context.Context, v *api.Volume) (*api.VolumeInfo, error) {
-	c, err := p.Client(ctx)
+	c, err := p.client(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +196,7 @@ func (p *plugin) DeleteVolume(ctx context.Context, v *api.Volume) error {
 		VolumeId: v.VolumeInfo.VolumeID,
 		Secrets:  secrets,
 	}
-	c, err := p.Client(ctx)
+	c, err := p.client(ctx)
 	if err != nil {
 		return err
 	}
@@ -200,12 +209,20 @@ func (p *plugin) DeleteVolume(ctx context.Context, v *api.Volume) error {
 // the Node with the given swarmkit ID. It returns a map, which is the
 // PublishContext for this Volume on this Node.
 func (p *plugin) PublishVolume(ctx context.Context, v *api.Volume, nodeID string) (map[string]string, error) {
+	if v.VolumeInfo == nil {
+		return nil, errors.New("VolumeInfo must not be nil")
+	}
 	if !p.publisher {
 		return nil, nil
 	}
+	csiNodeID := p.swarmToCSI[nodeID]
+	if csiNodeID == "" {
+		log.L.Errorf("CSI node ID not found for given Swarm node ID. Plugin: %s , Swarm node ID: %s", p.name, nodeID)
+		return nil, status.Error(codes.FailedPrecondition, "CSI node ID not found for given Swarm node ID")
+	}
 
 	req := p.makeControllerPublishVolumeRequest(v, nodeID)
-	c, err := p.Client(ctx)
+	c, err := p.client(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -221,12 +238,15 @@ func (p *plugin) PublishVolume(ctx context.Context, v *api.Volume, nodeID string
 // Volume from the Node with the given swarmkit ID. It returns an error if the
 // unpublish does not succeed
 func (p *plugin) UnpublishVolume(ctx context.Context, v *api.Volume, nodeID string) error {
+	if v.VolumeInfo == nil {
+		return errors.New("VolumeInfo must not be nil")
+	}
 	if !p.publisher {
 		return nil
 	}
 
 	req := p.makeControllerUnpublishVolumeRequest(v, nodeID)
-	c, err := p.Client(ctx)
+	c, err := p.client(ctx)
 	if err != nil {
 		return err
 	}
@@ -253,12 +273,12 @@ func (p *plugin) RemoveNode(swarmID string) {
 	delete(p.csiToSwarm, csiID)
 }
 
-// Client retrieves a csi.ControllerClient for this plugin
+// client retrieves a csi.ControllerClient for this plugin
 //
 // If this is the first time client has been called and no client yet exists,
 // it will initialize the gRPC connection to the remote plugin and create a new
 // ControllerClient.
-func (p *plugin) Client(ctx context.Context) (csi.ControllerClient, error) {
+func (p *plugin) client(ctx context.Context) (csi.ControllerClient, error) {
 	if p.controllerClient == nil {
 		if err := p.connect(ctx); err != nil {
 			return nil, err
@@ -275,7 +295,7 @@ func (p *plugin) makeCreateVolume(v *api.Volume) *csi.CreateVolumeRequest {
 		Name:       v.Spec.Annotations.Name,
 		Parameters: v.Spec.Driver.Options,
 		VolumeCapabilities: []*csi.VolumeCapability{
-			makeCapability(v.Spec.AccessMode),
+			capability.MakeCapability(v.Spec.AccessMode),
 		},
 		Secrets:                   secrets,
 		AccessibilityRequirements: makeTopologyRequirement(v.Spec.AccessibilityRequirements),
@@ -302,33 +322,27 @@ func (p *plugin) makeSecrets(v *api.Volume) map[string]string {
 }
 
 func (p *plugin) makeControllerPublishVolumeRequest(v *api.Volume, nodeID string) *csi.ControllerPublishVolumeRequest {
-	if v.VolumeInfo == nil {
-		return nil
-	}
-
-	secrets := p.makeSecrets(v)
-	capability := makeCapability(v.Spec.AccessMode)
-	capability.AccessType = &csi.VolumeCapability_Mount{
+	csiCap := capability.MakeCapability(v.Spec.AccessMode)
+	csiCap.AccessType = &csi.VolumeCapability_Mount{
 		Mount: &csi.VolumeCapability_MountVolume{},
 	}
 	return &csi.ControllerPublishVolumeRequest{
 		VolumeId:         v.VolumeInfo.VolumeID,
 		NodeId:           p.swarmToCSI[nodeID],
-		Secrets:          secrets,
-		VolumeCapability: capability,
+		Secrets:          p.makeSecrets(v),
+		VolumeCapability: csiCap,
 		VolumeContext:    v.VolumeInfo.VolumeContext,
 	}
 }
 
 func (p *plugin) makeControllerUnpublishVolumeRequest(v *api.Volume, nodeID string) *csi.ControllerUnpublishVolumeRequest {
-	if v.VolumeInfo == nil {
-		return nil
-	}
-
-	secrets := p.makeSecrets(v)
 	return &csi.ControllerUnpublishVolumeRequest{
 		VolumeId: v.VolumeInfo.VolumeID,
 		NodeId:   p.swarmToCSI[nodeID],
-		Secrets:  secrets,
+		Secrets:  p.makeSecrets(v),
 	}
+}
+
+func (p *plugin) Addr() net.Addr {
+	return p.addr
 }

@@ -1,17 +1,17 @@
 package agent
 
 import (
-	"github.com/moby/swarmkit/v2/api"
 	"github.com/gogo/protobuf/proto"
+	"github.com/moby/swarmkit/v2/api"
 	bolt "go.etcd.io/bbolt"
 )
 
 // Layout:
 //
-//  bucket(v1.tasks.<id>) ->
-//			data (task protobuf)
-//			status (task status protobuf)
-//			assigned (key present)
+//	bucket(v1.tasks.<id>) ->
+//		data (task protobuf)
+//		status (task status protobuf)
+//		assigned (key present)
 var (
 	bucketKeyStorageVersion = []byte("v1")
 	bucketKeyTasks          = []byte("tasks")
@@ -55,7 +55,7 @@ func WalkTasks(tx *bolt.Tx, fn func(task *api.Task) error) error {
 		return nil
 	}
 
-	return bkt.ForEach(func(k, v []byte) error {
+	return bkt.ForEach(func(k, _ []byte) error {
 		tbkt := bkt.Bucket(k)
 
 		p := tbkt.Get(bucketKeyData)
@@ -102,7 +102,7 @@ func WalkTaskStatus(tx *bolt.Tx, fn func(id string, status *api.TaskStatus) erro
 		return nil
 	}
 
-	return bkt.ForEach(func(k, v []byte) error {
+	return bkt.ForEach(func(k, _ []byte) error {
 		tbkt := bkt.Bucket(k)
 
 		p := tbkt.Get(bucketKeyStatus)

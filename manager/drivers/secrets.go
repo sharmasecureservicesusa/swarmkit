@@ -1,11 +1,12 @@
 package drivers
 
 import (
+	"errors"
 	"fmt"
 
-	"github.com/docker/docker/pkg/plugingetter"
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/api/naming"
+	"github.com/moby/swarmkit/v2/node/plugin"
 )
 
 const (
@@ -18,11 +19,11 @@ const (
 
 // SecretDriver provides secrets from different stores
 type SecretDriver struct {
-	plugin plugingetter.CompatPlugin
+	plugin plugin.Plugin
 }
 
 // NewSecretDriver creates a new driver that provides third party secrets
-func NewSecretDriver(plugin plugingetter.CompatPlugin) *SecretDriver {
+func NewSecretDriver(plugin plugin.Plugin) *SecretDriver {
 	return &SecretDriver{plugin: plugin}
 }
 
@@ -80,7 +81,7 @@ func (d *SecretDriver) Get(spec *api.SecretSpec, task *api.Task) ([]byte, bool, 
 		return nil, false, err
 	}
 	if secretResp.Err != "" {
-		return nil, secretResp.DoNotReuse, fmt.Errorf(secretResp.Err)
+		return nil, secretResp.DoNotReuse, errors.New(secretResp.Err)
 	}
 	// Assign the secret value
 	return secretResp.Value, secretResp.DoNotReuse, nil

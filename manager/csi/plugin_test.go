@@ -195,7 +195,7 @@ var _ = Describe("Plugin manager", func() {
 			})
 
 			It("should not call CreateVolume", func() {
-				Expect(controller.createVolumeRequests).To(HaveLen(0))
+				Expect(controller.createVolumeRequests).To(BeEmpty())
 			})
 
 			It("should not return an error", func() {
@@ -257,7 +257,6 @@ var _ = Describe("Plugin manager", func() {
 
 			request := plugin.makeControllerPublishVolumeRequest(v, "swarmNode1")
 
-			Expect(request).ToNot(BeNil())
 			Expect(request.VolumeId).To(Equal("volumePluginID1"))
 			Expect(request.NodeId).To(Equal("csiNode1"))
 			Expect(request.Secrets).To(SatisfyAll(
@@ -310,7 +309,7 @@ var _ = Describe("Plugin manager", func() {
 				PublishStatus: []*api.VolumePublishStatus{
 					{
 						State:  api.VolumePublishStatus_PENDING_PUBLISH,
-						NodeID: "node1",
+						NodeID: "swarmNode1",
 					},
 				},
 			}
@@ -318,7 +317,7 @@ var _ = Describe("Plugin manager", func() {
 		})
 
 		JustBeforeEach(func() {
-			publishContext, publishError = plugin.PublishVolume(context.Background(), v, "node1")
+			publishContext, publishError = plugin.PublishVolume(context.Background(), v, "swarmNode1")
 		})
 
 		It("should call the ControllerPublishVolume RPC", func() {
@@ -400,7 +399,6 @@ var _ = Describe("Plugin manager", func() {
 
 		It("should make a csi.ControllerUnpublishVolumeRequest for the given volume", func() {
 			request := plugin.makeControllerUnpublishVolumeRequest(v, "swarmNode1")
-			Expect(request).ToNot(BeNil())
 			Expect(request.VolumeId).To(Equal("volumePluginID1"))
 			Expect(request.NodeId).To(Equal("csiNode1"))
 			Expect(request.Secrets).To(SatisfyAll(

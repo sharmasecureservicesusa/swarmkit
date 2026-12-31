@@ -1,12 +1,12 @@
 package replicated
 
 import (
-	. "github.com/onsi/ginkgo"
-	. "github.com/onsi/gomega"
-	. "github.com/onsi/gomega/types"
-
 	"context"
 	"fmt"
+
+	. "github.com/onsi/ginkgo"
+	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/manager/orchestrator"
@@ -28,7 +28,7 @@ type uniqueSlotsMatcher struct {
 	duplicatedSlot uint64
 }
 
-func (u uniqueSlotsMatcher) Match(actual interface{}) (bool, error) {
+func (u uniqueSlotsMatcher) Match(actual any) (bool, error) {
 	tasks, ok := actual.([]*api.Task)
 	if !ok {
 		return false, fmt.Errorf("actual is not []*api.Tasks{}")
@@ -45,15 +45,15 @@ func (u uniqueSlotsMatcher) Match(actual interface{}) (bool, error) {
 	return true, nil
 }
 
-func (u uniqueSlotsMatcher) FailureMessage(_ interface{}) string {
+func (u uniqueSlotsMatcher) FailureMessage(_ any) string {
 	return fmt.Sprintf("expected tasks to have unique slots, but %v is duplicated", u.duplicatedSlot)
 }
 
-func (u uniqueSlotsMatcher) NegatedFailureMessage(_ interface{}) string {
+func (u uniqueSlotsMatcher) NegatedFailureMessage(_ any) string {
 	return fmt.Sprintf("expected tasks to have duplicate slots")
 }
 
-func HaveUniqueSlots() GomegaMatcher {
+func HaveUniqueSlots() types.GomegaMatcher {
 	return uniqueSlotsMatcher{}
 }
 
@@ -267,7 +267,7 @@ var _ = Describe("Replicated Job reconciler", func() {
 
 				It("should use the cluster to set the default log driver", func() {
 					tasks := AllTasks(s)
-					Expect(len(tasks) >= 1).To(BeTrue())
+					Expect(tasks).ToNot(BeEmpty())
 
 					Expect(tasks[0].LogDriver).To(Equal(cluster.Spec.TaskDefaults.LogDriver))
 				})
@@ -308,7 +308,7 @@ var _ = Describe("Replicated Job reconciler", func() {
 			When("some running tasks are desired to be shutdown", func() {
 				BeforeEach(func() {
 					err := s.Update(func(tx store.Tx) error {
-						for i := uint64(0); i < maxConcurrent; i++ {
+						for i := range maxConcurrent {
 							task := orchestrator.NewTask(cluster, service, i, "")
 							task.JobIteration = &api.Version{}
 							task.DesiredState = api.TaskStateShutdown
@@ -345,7 +345,7 @@ var _ = Describe("Replicated Job reconciler", func() {
 					err := s.Update(func(tx store.Tx) error {
 						// first, create a set of tasks with slots
 						// [0, maxConcurrent-1] that have all succeeded
-						for i := uint64(0); i < maxConcurrent; i++ {
+						for i := range maxConcurrent {
 							task := orchestrator.NewTask(cluster, service, i, "")
 							task.JobIteration = &api.Version{}
 							task.DesiredState = api.TaskStateCompleted
@@ -428,7 +428,7 @@ var _ = Describe("Replicated Job reconciler", func() {
 					// we need to create a rather large number of tasks, all in
 					// COMPLETE state.
 					err := s.Update(func(tx store.Tx) error {
-						for i := uint64(0); i < totalCompletions-10; i++ {
+						for i := range totalCompletions - 10 {
 							// each task will get a unique slot
 
 							task := orchestrator.NewTask(nil, service, i, "")
@@ -503,7 +503,7 @@ var _ = Describe("Replicated Job reconciler", func() {
 					return err
 				}
 
-				for i := uint64(0); i < totalCompletions+10; i++ {
+				for range totalCompletions + 10 {
 					task := orchestrator.NewTask(nil, service, 0, "")
 					task.JobIteration = &api.Version{}
 					task.DesiredState = api.TaskStateCompleted

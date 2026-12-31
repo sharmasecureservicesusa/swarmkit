@@ -9,10 +9,12 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/moby/swarmkit/v2/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/grpclog"
@@ -27,11 +29,10 @@ import (
 	"github.com/moby/swarmkit/v2/manager/state/raft/transport"
 	"github.com/moby/swarmkit/v2/manager/state/store"
 	"github.com/moby/swarmkit/v2/testutils"
-	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.etcd.io/etcd/raft/v3/raftpb"
-	"go.etcd.io/etcd/server/v3/wal"
+	"go.etcd.io/etcd/server/v3/storage/wal"
+	"go.etcd.io/raft/v3/raftpb"
 )
 
 const (
@@ -42,7 +43,7 @@ const (
 func init() {
 	store.WedgeTimeout = 3 * time.Second
 	grpclog.SetLoggerV2(grpclog.NewLoggerV2(io.Discard, io.Discard, io.Discard))
-	logrus.SetOutput(io.Discard)
+	log.L.Logger.SetOutput(io.Discard)
 }
 
 var tc *cautils.TestCA
@@ -846,7 +847,7 @@ func TestStress(t *testing.T) {
 	pIDs := []string{}
 
 	leader := -1
-	for iters := 0; iters < 1000; iters++ {
+	for iters := range 1000 {
 		// keep proposing new values and killing leader
 		for i := 1; i <= 5; i++ {
 			if nodes[uint64(i)] != nil {
@@ -939,21 +940,13 @@ func TestStress(t *testing.T) {
 
 	// ids should be a subset of pIDs
 	for _, id := range ids {
-		find = false
-		for _, pid := range pIDs {
-			if id == pid {
-				find = true
-				break
-			}
-		}
-		assert.True(t, find)
+		assert.True(t, slices.Contains(pIDs, id))
 	}
 }
 
 // Test the server side code for raft snapshot streaming.
 func TestStreamRaftMessage(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	nodes, _ := raftutils.NewRaftCluster(t, tc)
 	defer raftutils.TeardownCluster(nodes)

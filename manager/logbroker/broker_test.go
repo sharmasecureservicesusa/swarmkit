@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/ca"
 	"github.com/moby/swarmkit/v2/ca/testutils"
 	"github.com/moby/swarmkit/v2/manager/state/store"
 	"github.com/moby/swarmkit/v2/protobuf/ptypes"
-	gogotypes "github.com/gogo/protobuf/types"
-	"github.com/stretchr/testify/require"
 )
 
 func TestLogBrokerLogs(t *testing.T) {
@@ -52,7 +52,7 @@ func TestLogBrokerLogs(t *testing.T) {
 		t.Fatalf("error subscribing: %v", err)
 	}
 
-	subscription, err := subStream.Recv()
+	sub, err := subStream.Recv()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,22 +65,19 @@ func TestLogBrokerLogs(t *testing.T) {
 		nLogMessagesPerTask = 5
 	)
 
-	for service := 0; service < nServices; service++ {
+	for service := range nServices {
 		serviceID := fmt.Sprintf("service-%v", service)
 
-		for task := 0; task < nTasksPerService; task++ {
+		for task := range nTasksPerService {
 			taskID := fmt.Sprintf("%v.task-%v", serviceID, task)
 
-			for node := 0; node < nNodes; node++ {
-				nodeID := fmt.Sprintf("node-%v", node)
-
+			for node := range nNodes {
 				if (task+1)%(node+1) != 0 {
 					continue
 				}
 				messagesExpected += nLogMessagesPerTask
 
-				wg.Add(1)
-				go func(nodeID, serviceID, taskID string) {
+				wg.Go(func() {
 					<-hold
 
 					// Each goroutine gets its own publisher
@@ -90,7 +87,6 @@ func TestLogBrokerLogs(t *testing.T) {
 					defer func() {
 						_, err := publisher.CloseAndRecv()
 						require.NoError(t, err)
-						wg.Done()
 					}()
 
 					msgctx := api.LogContext{
@@ -98,13 +94,13 @@ func TestLogBrokerLogs(t *testing.T) {
 						ServiceID: serviceID,
 						TaskID:    taskID,
 					}
-					for i := 0; i < nLogMessagesPerTask; i++ {
+					for i := range nLogMessagesPerTask {
 						require.NoError(t, publisher.Send(&api.PublishLogsMessage{
-							SubscriptionID: subscription.ID,
+							SubscriptionID: sub.ID,
 							Messages:       []api.LogMessage{newLogMessage(msgctx, "log message number %d", i)},
 						}))
 					}
-				}(nodeID, serviceID, taskID)
+				})
 			}
 		}
 	}
@@ -552,13 +548,13 @@ func TestLogBrokerNoFollowMissingNode(t *testing.T) {
 	require.NoError(t, err)
 
 	// Grab the subscription and publish a log message from the connected agent.
-	subscription := ensureSubscription(t, agentSubscriptions)
-	require.Equal(t, subscription.Selector.ServiceIDs[0], "service")
+	sub := ensureSubscription(t, agentSubscriptions)
+	require.Equal(t, sub.Selector.ServiceIDs[0], "service")
 	publisher, err := agent.PublishLogs(ctx)
 	require.NoError(t, err)
 	require.NoError(t,
 		publisher.Send(&api.PublishLogsMessage{
-			SubscriptionID: subscription.ID,
+			SubscriptionID: sub.ID,
 			Messages: []api.LogMessage{
 				newLogMessage(api.LogContext{
 					NodeID:    agentSecurity.ServerTLSCreds.NodeID(),
@@ -785,12 +781,12 @@ func testLogBrokerEnv(t *testing.T) (context.Context, *testutils.TestCA, *LogBro
 
 func testLogClient(t *testing.T, addr string) (api.LogsClient, func()) {
 	// Log client
-	logCc, err := grpc.Dial(addr, grpc.WithInsecure())
+	logCc, err := grpc.Dial(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatalf("error dialing local server: %v", err)
 	}
 	return api.NewLogsClient(logCc), func() {
-		logCc.Close()
+		_ = logCc.Close()
 	}
 }
 
@@ -811,18 +807,11 @@ func testBrokerClient(t *testing.T, tca *testutils.TestCA, addr string) (api.Log
 	}
 }
 
-func printLogMessages(msgs ...api.LogMessage) {
-	for _, msg := range msgs {
-		ts, _ := gogotypes.TimestampFromProto(msg.Timestamp)
-		fmt.Printf("%v %v %s\n", msg.Context, ts, string(msg.Data))
-	}
-}
-
 // newLogMessage is just a helper to build a new log message.
-func newLogMessage(msgctx api.LogContext, format string, vs ...interface{}) api.LogMessage {
+func newLogMessage(msgctx api.LogContext, format string, vs ...any) api.LogMessage {
 	return api.LogMessage{
 		Context:   msgctx,
 		Timestamp: ptypes.MustTimestampProto(time.Now()),
-		Data:      []byte(fmt.Sprintf(format, vs...)),
+		Data:      fmt.Appendf(nil, format, vs...),
 	}
 }

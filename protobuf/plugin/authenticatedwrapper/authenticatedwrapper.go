@@ -3,10 +3,10 @@ package authenticatedwrapper
 import (
 	"strings"
 
-	"github.com/moby/swarmkit/v2/protobuf/plugin"
 	"github.com/gogo/protobuf/proto"
 	"github.com/gogo/protobuf/protoc-gen-gogo/descriptor"
 	"github.com/gogo/protobuf/protoc-gen-gogo/generator"
+	"github.com/moby/swarmkit/v2/protobuf/plugin"
 )
 
 type authenticatedWrapperGen struct {
@@ -60,19 +60,20 @@ func sigPrefix(s *descriptor.ServiceDescriptorProto, m *descriptor.MethodDescrip
 }
 
 func genRoles(auth *plugin.TLSAuthorization) string {
-	rolesSlice := "[]string{"
+	var rolesSlice strings.Builder
+	rolesSlice.WriteString("[]string{")
 	first := true
 	for _, role := range auth.Roles {
 		if !first {
-			rolesSlice += ","
+			rolesSlice.WriteString(",")
 		}
 		first = false
-		rolesSlice += `"` + role + `"`
+		rolesSlice.WriteString(`"` + role + `"`)
 	}
 
-	rolesSlice += "}"
+	rolesSlice.WriteString("}")
 
-	return rolesSlice
+	return rolesSlice.String()
 }
 
 func (g *authenticatedWrapperGen) genServerStreamingMethod(s *descriptor.ServiceDescriptorProto, m *descriptor.MethodDescriptorProto) {
@@ -193,5 +194,5 @@ func (g *authenticatedWrapperGen) Generate(file *generator.FileDescriptor) {
 	g.gen.P()
 }
 
-func (g *authenticatedWrapperGen) GenerateImports(file *generator.FileDescriptor) {
+func (g *authenticatedWrapperGen) GenerateImports(_ *generator.FileDescriptor) {
 }

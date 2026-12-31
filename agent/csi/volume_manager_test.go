@@ -2,7 +2,6 @@ package csi
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -52,13 +51,12 @@ func TestTaskRestrictedVolumesProvider(t *testing.T) {
 		// Test to check if volume ID is not allowed to access
 		{
 			desc:        "RestrictedVolume",
-			expectedErr: fmt.Sprintf("task not authorized to access volume volume2"),
+			expectedErr: "task not authorized to access volume volume2",
 			volumeID:    "volume2",
 		},
 	}
 
 	for _, testCase := range testCases {
-		testCase := testCase
 		t.Run(testCase.desc, func(t *testing.T) {
 			ctx := context.Background()
 

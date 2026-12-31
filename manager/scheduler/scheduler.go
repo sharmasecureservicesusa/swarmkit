@@ -251,7 +251,7 @@ func (s *Scheduler) enqueue(t *api.Task) {
 	s.unassignedTasks[t.ID] = t
 }
 
-func (s *Scheduler) createTask(ctx context.Context, t *api.Task) bool {
+func (s *Scheduler) createTask(_ context.Context, t *api.Task) bool {
 	// Ignore all tasks that have not reached PENDING
 	// state, and tasks that no longer consume resources.
 	if t.Status.State < api.TaskStatePending || t.Status.State > api.TaskStateRunning {
@@ -488,6 +488,18 @@ func (s *Scheduler) tick(ctx context.Context) {
 }
 
 func (s *Scheduler) applySchedulingDecisions(ctx context.Context, schedulingDecisions map[string]schedulingDecision) (successful, failed []schedulingDecision) {
+	// applySchedulingDecisions is the only place where we make store
+	// transactions in the scheduler. the scheduler is responsible for freeing
+	// volumes that are no longer in use. this means that volumes should be
+	// freed in this function. sometimes, there are no scheduling decisions to
+	// be made, so we return early in the if statement below.
+	//
+	// however, in all cases, any activity that results in a tick could result
+	// in needing volumes to be freed, even if nothing new is scheduled. this
+	// freeing of volumes should always happen *after* all of the scheduling
+	// decisions have been committed, hence the defer.
+	defer s.store.Batch(s.volumes.freeVolumes)
+
 	if len(schedulingDecisions) == 0 {
 		return
 	}
@@ -619,9 +631,7 @@ func (s *Scheduler) applySchedulingDecisions(ctx context.Context, schedulingDeci
 		}
 		// finally, every time we make new scheduling decisions, take the
 		// opportunity to release volumes.
-		return batch.Update(func(tx store.Tx) error {
-			return s.volumes.freeVolumes(tx)
-		})
+		return nil
 	})
 
 	if err != nil {
@@ -633,7 +643,7 @@ func (s *Scheduler) applySchedulingDecisions(ctx context.Context, schedulingDeci
 }
 
 // taskFitNode checks if a node has enough resources to accommodate a task.
-func (s *Scheduler) taskFitNode(ctx context.Context, t *api.Task, nodeID string) *api.Task {
+func (s *Scheduler) taskFitNode(_ context.Context, t *api.Task, nodeID string) *api.Task {
 	nodeInfo, err := s.nodeSet.nodeInfo(nodeID)
 	if err != nil {
 		// node does not exist in set (it may have been deleted)
@@ -748,17 +758,17 @@ func (s *Scheduler) scheduleTaskGroup(ctx context.Context, taskGroup map[string]
 // are at a leaf node, past which there are no subtrees, then we try to
 // schedule a proportional number of tasks to the nodes of that branch.
 //
-// - n is the number of tasks being scheduled on this subtree
-// - taskGroup is a set of tasks to schedule, taking the form of a map from the
-//   task ID to the task object.
-// - tree is the decision tree we're scheduling on. this is, effectively, the
-//   set of nodes that meet scheduling constraints. these nodes are arranged
-//   into a tree so that placement preferences can be taken into account when
-//   spreading tasks across nodes.
-// - schedulingDecisions is a set of the scheduling decisions already made for
-//   this tree
-// - nodeLess is a comparator that chooses which of the two nodes is preferable
-//   to schedule on.
+//   - n is the number of tasks being scheduled on this subtree
+//   - taskGroup is a set of tasks to schedule, taking the form of a map from the
+//     task ID to the task object.
+//   - tree is the decision tree we're scheduling on. this is, effectively, the
+//     set of nodes that meet scheduling constraints. these nodes are arranged
+//     into a tree so that placement preferences can be taken into account when
+//     spreading tasks across nodes.
+//   - schedulingDecisions is a set of the scheduling decisions already made for
+//     this tree
+//   - nodeLess is a comparator that chooses which of the two nodes is preferable
+//     to schedule on.
 func (s *Scheduler) scheduleNTasksOnSubtree(ctx context.Context, n int, taskGroup map[string]*api.Task, tree *decisionTree, schedulingDecisions map[string]schedulingDecision, nodeLess func(a *NodeInfo, b *NodeInfo) bool) int {
 	if tree.next == nil {
 		nodes := tree.orderedNodes(s.pipeline.Process, nodeLess)
@@ -777,9 +787,11 @@ func (s *Scheduler) scheduleNTasksOnSubtree(ctx context.Context, n int, taskGrou
 
 	// Try to make branches even until either all branches are
 	// full, or all tasks have been scheduled.
-	for tasksScheduled != n && len(noRoom) != len(tree.next) {
+	converging := true
+	for tasksScheduled != n && len(noRoom) != len(tree.next) && converging {
 		desiredTasksPerBranch := (tasksInUsableBranches + n - tasksScheduled) / (len(tree.next) - len(noRoom))
 		remainder := (tasksInUsableBranches + n - tasksScheduled) % (len(tree.next) - len(noRoom))
+		converging = false
 
 		for _, subtree := range tree.next {
 			if noRoom != nil {
@@ -789,6 +801,7 @@ func (s *Scheduler) scheduleNTasksOnSubtree(ctx context.Context, n int, taskGrou
 			}
 			subtreeTasks := subtree.tasks
 			if subtreeTasks < desiredTasksPerBranch || (subtreeTasks == desiredTasksPerBranch && remainder > 0) {
+				converging = true
 				tasksToAssign := desiredTasksPerBranch - subtreeTasks
 				if remainder > 0 {
 					tasksToAssign++
@@ -819,15 +832,15 @@ func (s *Scheduler) scheduleNTasksOnSubtree(ctx context.Context, n int, taskGrou
 // fewer than the number of tasks desired to be scheduled, if there are
 // insufficient nodes to meet resource constraints.
 //
-// - n is the number of tasks desired to be scheduled to this set of nodes
-// - taskGroup is the tasks desired to be scheduled, in the form of a map from
-//   task ID to task object. this argument is mutated; tasks which have been
-//   scheduled are removed from the map.
-// - nodes is the set of nodes to schedule to
-// - schedulingDecisions is the set of scheduling decisions that have been made
-//   thus far, in the form of a map from task ID to the decision made.
-// - nodeLess is a simple comparator that chooses which of two nodes would be
-//   preferable to schedule on.
+//   - n is the number of tasks desired to be scheduled to this set of nodes
+//   - taskGroup is the tasks desired to be scheduled, in the form of a map from
+//     task ID to task object. this argument is mutated; tasks which have been
+//     scheduled are removed from the map.
+//   - nodes is the set of nodes to schedule to
+//   - schedulingDecisions is the set of scheduling decisions that have been made
+//     thus far, in the form of a map from task ID to the decision made.
+//   - nodeLess is a simple comparator that chooses which of two nodes would be
+//     preferable to schedule on.
 func (s *Scheduler) scheduleNTasksOnNodes(ctx context.Context, n int, taskGroup map[string]*api.Task, nodes []NodeInfo, schedulingDecisions map[string]schedulingDecision, nodeLess func(a *NodeInfo, b *NodeInfo) bool) int {
 	tasksScheduled := 0
 	failedConstraints := make(map[int]bool) // key is index in nodes slice

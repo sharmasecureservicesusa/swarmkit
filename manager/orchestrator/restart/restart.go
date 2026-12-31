@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"github.com/docker/go-events"
+	gogotypes "github.com/gogo/protobuf/types"
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/api/defaults"
 	"github.com/moby/swarmkit/v2/log"
 	"github.com/moby/swarmkit/v2/manager/orchestrator"
 	"github.com/moby/swarmkit/v2/manager/state"
 	"github.com/moby/swarmkit/v2/manager/state/store"
-	gogotypes "github.com/gogo/protobuf/types"
 )
 
 const defaultOldTaskTimeout = time.Minute
@@ -359,7 +359,7 @@ func (r *Supervisor) UpdatableTasksInSlot(ctx context.Context, slot orchestrator
 	// Find most recent task
 	byTimestamp := orchestrator.TasksByTimestamp(slot)
 	newestIndex := 0
-	for i := 1; i != len(slot); i++ {
+	for i := 1; i < len(slot); i++ {
 		if byTimestamp.Less(newestIndex, i) {
 			newestIndex = i
 		}

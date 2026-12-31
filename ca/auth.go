@@ -4,9 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509/pkix"
+	"slices"
 	"strings"
-
-	"github.com/sirupsen/logrus"
 
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/log"
@@ -43,7 +42,7 @@ func LogTLSState(ctx context.Context, tlsState *tls.ConnectionState) {
 		verifiedChain = append(verifiedChain, strings.Join(subjects, ","))
 	}
 
-	log.G(ctx).WithFields(logrus.Fields{
+	log.G(ctx).WithFields(log.Fields{
 		"peer.peerCert": peerCerts,
 		// "peer.verifiedChain": verifiedChain},
 	}).Debugf("")
@@ -159,10 +158,8 @@ func AuthorizeForwardedRoleAndOrg(ctx context.Context, authorizedRoles, forwarde
 // between the two arrays
 func intersectArrays(orig, tgt []string) bool {
 	for _, i := range orig {
-		for _, x := range tgt {
-			if i == x {
-				return true
-			}
+		if slices.Contains(tgt, i) {
+			return true
 		}
 	}
 	return false

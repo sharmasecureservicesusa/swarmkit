@@ -8,16 +8,15 @@ import (
 	"github.com/moby/swarmkit/v2/identity"
 	"github.com/moby/swarmkit/v2/log"
 	"github.com/moby/swarmkit/v2/manager/state/store"
-	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 // CreateExtension creates an `Extension` based on the provided `CreateExtensionRequest.Extension`
 // and returns a `CreateExtensionResponse`.
-// - Returns `InvalidArgument` if the `CreateExtensionRequest.Extension` is malformed,
-//   or fails validation.
-// - Returns an error if the creation fails.
+//   - Returns `InvalidArgument` if the `CreateExtensionRequest.Extension` is malformed,
+//     or fails validation.
+//   - Returns an error if the creation fails.
 func (s *Server) CreateExtension(ctx context.Context, request *api.CreateExtensionRequest) (*api.CreateExtensionResponse, error) {
 	if request.Annotations == nil || request.Annotations.Name == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "extension name must be provided")
@@ -37,7 +36,7 @@ func (s *Server) CreateExtension(ctx context.Context, request *api.CreateExtensi
 	case store.ErrNameConflict:
 		return nil, status.Errorf(codes.AlreadyExists, "extension %s already exists", request.Annotations.Name)
 	case nil:
-		log.G(ctx).WithFields(logrus.Fields{
+		log.G(ctx).WithFields(log.Fields{
 			"extension.Name": request.Annotations.Name,
 			"method":         "CreateExtension",
 		}).Debugf("extension created")
@@ -53,7 +52,7 @@ func (s *Server) CreateExtension(ctx context.Context, request *api.CreateExtensi
 // - Returns `NotFound` if the Extension with the given id is not found.
 // - Returns `InvalidArgument` if the `GetExtensionRequest.extension_id` is empty.
 // - Returns an error if the get fails.
-func (s *Server) GetExtension(ctx context.Context, request *api.GetExtensionRequest) (*api.GetExtensionResponse, error) {
+func (s *Server) GetExtension(_ context.Context, request *api.GetExtensionRequest) (*api.GetExtensionResponse, error) {
 	if request.ExtensionID == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "extension ID must be provided")
 	}
@@ -121,7 +120,7 @@ func (s *Server) RemoveExtension(ctx context.Context, request *api.RemoveExtensi
 	case store.ErrNotExist:
 		return nil, status.Errorf(codes.NotFound, "extension %s not found", request.ExtensionID)
 	case nil:
-		log.G(ctx).WithFields(logrus.Fields{
+		log.G(ctx).WithFields(log.Fields{
 			"extension.ID": request.ExtensionID,
 			"method":       "RemoveExtension",
 		}).Debugf("extension removed")

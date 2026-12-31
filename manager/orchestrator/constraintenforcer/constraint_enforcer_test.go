@@ -4,12 +4,89 @@ import (
 	"testing"
 
 	"github.com/moby/swarmkit/v2/api"
+	"github.com/moby/swarmkit/v2/api/genericresource"
 	"github.com/moby/swarmkit/v2/manager/orchestrator/testutils"
 	"github.com/moby/swarmkit/v2/manager/state"
 	"github.com/moby/swarmkit/v2/manager/state/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRejectNoncompliantTasksIgnoresCompletedJobTasksInReservations(t *testing.T) {
+	s := store.NewMemoryStore(nil)
+	require.NotNil(t, s)
+	t.Cleanup(func() { _ = s.Close() })
+
+	node := &api.Node{
+		ID: "node1",
+		Spec: api.NodeSpec{
+			Availability: api.NodeAvailabilityActive,
+		},
+		Description: &api.NodeDescription{
+			Resources: &api.Resources{
+				MemoryBytes: 1024,
+			},
+		},
+	}
+
+	// A live task that fits if completed job tasks are ignored.
+	runningTask := &api.Task{
+		ID:           "running1",
+		NodeID:       node.ID,
+		ServiceID:    "svc1",
+		DesiredState: api.TaskStateRunning,
+		Status: api.TaskStatus{
+			State: api.TaskStateRunning,
+		},
+		Spec: api.TaskSpec{
+			Resources: &api.ResourceRequirements{
+				Reservations: &api.Resources{
+					MemoryBytes: 700,
+				},
+			},
+		},
+	}
+
+	// A completed replicated-job task that should not consume reservations.
+	completedJobTask := &api.Task{
+		ID:           "job1",
+		NodeID:       node.ID,
+		ServiceID:    "jobsvc",
+		DesiredState: api.TaskStateCompleted,
+		Status: api.TaskStatus{
+			State: api.TaskStateCompleted,
+		},
+		Spec: api.TaskSpec{
+			Resources: &api.ResourceRequirements{
+				Reservations: &api.Resources{
+					MemoryBytes: 700,
+				},
+			},
+		},
+	}
+
+	require.NoError(t, s.Update(func(tx store.Tx) error {
+		if err := store.CreateNode(tx, node); err != nil {
+			return err
+		}
+		if err := store.CreateTask(tx, runningTask); err != nil {
+			return err
+		}
+		if err := store.CreateTask(tx, completedJobTask); err != nil {
+			return err
+		}
+		return nil
+	}))
+
+	ce := New(s)
+	ce.rejectNoncompliantTasks(node)
+
+	s.View(func(tx store.ReadTx) {
+		got := store.GetTask(tx, runningTask.ID)
+		require.NotNil(t, got)
+		assert.NotEqual(t, api.TaskStateRejected, got.Status.State, "running task unexpectedly rejected; completed job tasks should not count toward reservations")
+	})
+}
 
 func TestConstraintEnforcer(t *testing.T) {
 	nodes := []*api.Node{
@@ -196,14 +273,15 @@ func TestConstraintEnforcer(t *testing.T) {
 // updates, the tasks are not considered "dirty" and are not restarted but it
 // will mean that the task spec's placement constraints are outdated. Consider
 // this example:
-// - A service is created with no constraints and a task is scheduled
-//   to a node.
-// - The node is updated to add a label, this doesn't affect the task
-//   on that node because it has no constraints.
-// - The service is updated to add a node label constraint which
-//   matches the label which was just added to the node. The updater
-//   does not shut down the task because the only the constraints have
-//   changed and the node still matches the updated constraints.
+//   - A service is created with no constraints and a task is scheduled
+//     to a node.
+//   - The node is updated to add a label, this doesn't affect the task
+//     on that node because it has no constraints.
+//   - The service is updated to add a node label constraint which
+//     matches the label which was just added to the node. The updater
+//     does not shut down the task because the only the constraints have
+//     changed and the node still matches the updated constraints.
+//
 // This test initializes a new in-memory store with the expected state from
 // above, starts a new constraint enforcer, and then updates the node to remove
 // the node label. Since the node no longer satisfies the placement constraints
@@ -261,7 +339,7 @@ func TestOutdatedTaskPlacementConstraints(t *testing.T) {
 	defer s.Close()
 
 	require.NoError(t, s.Update(func(tx store.Tx) error {
-		// Prepoulate node, service, and task.
+		// Prepopulate node, service, and task.
 		for _, err := range []error{
 			store.CreateNode(tx, node),
 			store.CreateService(tx, service),
@@ -288,6 +366,227 @@ func TestOutdatedTaskPlacementConstraints(t *testing.T) {
 		delete(node.Spec.Annotations.Labels, "foo")
 		return store.UpdateNode(tx, node)
 	}))
+
+	// The task should be rejected immediately.
+	task = testutils.WatchTaskUpdate(t, watch)
+	assert.Equal(t, api.TaskStateRejected, task.Status.State)
+}
+
+func TestGenericResourcesPlacementConstraints(t *testing.T) {
+	node := &api.Node{
+		ID: "id0",
+		Spec: api.NodeSpec{
+			Annotations: api.Annotations{
+				Name: "node1",
+			},
+			Availability: api.NodeAvailabilityActive,
+		},
+		Status: api.NodeStatus{
+			State: api.NodeStatus_READY,
+		},
+		Role: api.NodeRoleWorker,
+		Description: &api.NodeDescription{
+			Resources: &api.Resources{
+				Generic: genericresource.NewSet("mygeneric", "1"),
+			},
+		},
+	}
+
+	service := &api.Service{
+		ID: "id1",
+		Spec: api.ServiceSpec{
+			Annotations: api.Annotations{
+				Name: "service1",
+			},
+			Task: api.TaskSpec{
+				Resources: &api.ResourceRequirements{
+					Reservations: &api.Resources{
+						Generic: genericresource.NewSet("mygeneric", "1"),
+					},
+				},
+			},
+		},
+	}
+
+	task := &api.Task{
+		ID: "id2",
+		Spec: api.TaskSpec{
+			Resources: &api.ResourceRequirements{
+				Reservations: &api.Resources{
+					Generic: genericresource.NewSet("mygeneric", "1"),
+				},
+			},
+		},
+		ServiceID: service.ID,
+		NodeID:    node.ID,
+		Status: api.TaskStatus{
+			State: api.TaskStateRunning,
+		},
+		DesiredState:             api.TaskStateRunning,
+		AssignedGenericResources: genericresource.NewSet("mygeneric", "1"),
+	}
+
+	s := store.NewMemoryStore(nil)
+	require.NotNil(t, s)
+	defer s.Close()
+
+	require.NoError(t, s.Update(func(tx store.Tx) error {
+		// Prepopulate node, service, and task.
+		for _, err := range []error{
+			store.CreateNode(tx, node),
+			store.CreateService(tx, service),
+			store.CreateTask(tx, task),
+		} {
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	watch, cancel := state.Watch(s.WatchQueue(), api.EventUpdateTask{})
+	defer cancel()
+
+	constraintEnforcer := New(s)
+	defer constraintEnforcer.Stop()
+
+	go constraintEnforcer.Run()
+
+	// Update the node to remove the generic resource
+	require.NoError(t, s.Update(func(tx store.Tx) error {
+		node = store.GetNode(tx, node.ID)
+		node.Description = &api.NodeDescription{
+			Resources: &api.Resources{
+				Generic: genericresource.NewSet("mygeneric", "2"),
+			},
+		}
+		return store.UpdateNode(tx, node)
+	}))
+
+	// The task should be rejected immediately.
+	task = testutils.WatchTaskUpdate(t, watch)
+	assert.Equal(t, api.TaskStateRejected, task.Status.State)
+}
+
+func TestGenericResourcesPlacementConstraintsDiscrete(t *testing.T) {
+	node := &api.Node{
+		ID: "id0",
+		Spec: api.NodeSpec{
+			Annotations: api.Annotations{
+				Name: "node1",
+			},
+			Availability: api.NodeAvailabilityActive,
+		},
+		Status: api.NodeStatus{
+			State: api.NodeStatus_READY,
+		},
+		Role: api.NodeRoleWorker,
+		Description: &api.NodeDescription{
+			Resources: &api.Resources{
+				Generic: []*api.GenericResource{
+					genericresource.NewDiscrete("mygeneric", 2),
+				},
+			},
+		},
+		Attachments: []*api.NetworkAttachment{
+			{
+				Network: &api.Network{
+					ID: "id1",
+				},
+			},
+		},
+	}
+
+	service := &api.Service{
+		ID: "id1",
+		Spec: api.ServiceSpec{
+			Annotations: api.Annotations{
+				Name: "service1",
+			},
+			Task: api.TaskSpec{
+				Resources: &api.ResourceRequirements{
+					Reservations: &api.Resources{
+						Generic: []*api.GenericResource{
+							genericresource.NewDiscrete("mygeneric", 2),
+						},
+					},
+				},
+				Networks: []*api.NetworkAttachmentConfig{
+					{
+						Target: "id1",
+					},
+				},
+			},
+		},
+	}
+
+	task := &api.Task{
+		ID: "id2",
+		Spec: api.TaskSpec{
+			Resources: &api.ResourceRequirements{
+				Reservations: &api.Resources{
+					Generic: []*api.GenericResource{
+						genericresource.NewDiscrete("mygeneric", 2),
+					},
+				},
+			},
+			Networks: []*api.NetworkAttachmentConfig{
+				{
+					Target: "id1",
+				},
+			},
+		},
+		ServiceID: service.ID,
+		NodeID:    node.ID,
+		Status: api.TaskStatus{
+			State: api.TaskStateRunning,
+		},
+		DesiredState: api.TaskStateRunning,
+		AssignedGenericResources: []*api.GenericResource{
+			genericresource.NewDiscrete("mygeneric", 2),
+		},
+	}
+
+	s := store.NewMemoryStore(nil)
+	require.NotNil(t, s)
+	defer s.Close()
+
+	require.NoError(t, s.Update(func(tx store.Tx) error {
+		// Prepopulate node, service, and task.
+		for _, err := range []error{
+			store.CreateNode(tx, node),
+			store.CreateService(tx, service),
+			store.CreateTask(tx, task),
+		} {
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	watch, cancel := state.Watch(s.WatchQueue(), api.EventUpdateTask{})
+	defer cancel()
+
+	constraintEnforcer := New(s)
+	defer constraintEnforcer.Stop()
+
+	// Update the node to remove the generic resource
+	require.NoError(t, s.Update(func(tx store.Tx) error {
+		node = store.GetNode(tx, node.ID)
+		node.Description = &api.NodeDescription{
+			Resources: &api.Resources{
+				Generic: []*api.GenericResource{
+					genericresource.NewDiscrete("mygeneric", 1),
+				},
+				NanoCPUs:    1e9,
+				MemoryBytes: 1e9,
+			},
+		}
+		return store.UpdateNode(tx, node)
+	}))
+
+	go constraintEnforcer.Run()
 
 	// The task should be rejected immediately.
 	task = testutils.WatchTaskUpdate(t, watch)

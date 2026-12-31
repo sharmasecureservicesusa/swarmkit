@@ -9,7 +9,6 @@ import (
 	"github.com/moby/swarmkit/v2/identity"
 	"github.com/moby/swarmkit/v2/log"
 	"github.com/moby/swarmkit/v2/manager/state/store"
-	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -30,7 +29,7 @@ func configFromConfigSpec(spec *api.ConfigSpec) *api.Config {
 // - Returns `NotFound` if the Config with the given id is not found.
 // - Returns `InvalidArgument` if the `GetConfigRequest.ConfigID` is empty.
 // - Returns an error if getting fails.
-func (s *Server) GetConfig(ctx context.Context, request *api.GetConfigRequest) (*api.GetConfigResponse, error) {
+func (s *Server) GetConfig(_ context.Context, request *api.GetConfigRequest) (*api.GetConfigResponse, error) {
 	if request.ConfigID == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "config ID must be provided")
 	}
@@ -53,7 +52,7 @@ func (s *Server) GetConfig(ctx context.Context, request *api.GetConfigRequest) (
 // - Returns an error if the update fails.
 func (s *Server) UpdateConfig(ctx context.Context, request *api.UpdateConfigRequest) (*api.UpdateConfigResponse, error) {
 	if request.ConfigID == "" || request.ConfigVersion == nil {
-		return nil, status.Errorf(codes.InvalidArgument, errInvalidArgument.Error())
+		return nil, status.Error(codes.InvalidArgument, errInvalidArgument.Error())
 	}
 
 	var config *api.Config
@@ -80,7 +79,7 @@ func (s *Server) UpdateConfig(ctx context.Context, request *api.UpdateConfigRequ
 		return nil, err
 	}
 
-	log.G(ctx).WithFields(logrus.Fields{
+	log.G(ctx).WithFields(log.Fields{
 		"config.ID":   request.ConfigID,
 		"config.Name": request.Spec.Annotations.Name,
 		"method":      "UpdateConfig",
@@ -96,7 +95,7 @@ func (s *Server) UpdateConfig(ctx context.Context, request *api.UpdateConfigRequ
 // name prefix in `ListConfigsRequest.NamePrefixes`, any id in
 // `ListConfigsRequest.ConfigIDs`, or any id prefix in `ListConfigsRequest.IDPrefixes`.
 // - Returns an error if listing fails.
-func (s *Server) ListConfigs(ctx context.Context, request *api.ListConfigsRequest) (*api.ListConfigsResponse, error) {
+func (s *Server) ListConfigs(_ context.Context, request *api.ListConfigsRequest) (*api.ListConfigsResponse, error) {
 	var (
 		configs     []*api.Config
 		respConfigs []*api.Config
@@ -149,9 +148,9 @@ func (s *Server) ListConfigs(ctx context.Context, request *api.ListConfigsReques
 
 // CreateConfig creates and returns a `CreateConfigResponse` with a `Config` based
 // on the provided `CreateConfigRequest.ConfigSpec`.
-// - Returns `InvalidArgument` if the `CreateConfigRequest.ConfigSpec` is malformed,
-//   or if the config data is too long or contains invalid characters.
-// - Returns an error if the creation fails.
+//   - Returns `InvalidArgument` if the `CreateConfigRequest.ConfigSpec` is malformed,
+//     or if the config data is too long or contains invalid characters.
+//   - Returns an error if the creation fails.
 func (s *Server) CreateConfig(ctx context.Context, request *api.CreateConfigRequest) (*api.CreateConfigResponse, error) {
 	if err := validateConfigSpec(request.Spec); err != nil {
 		return nil, err
@@ -166,7 +165,7 @@ func (s *Server) CreateConfig(ctx context.Context, request *api.CreateConfigRequ
 	case store.ErrNameConflict:
 		return nil, status.Errorf(codes.AlreadyExists, "config %s already exists", request.Spec.Annotations.Name)
 	case nil:
-		log.G(ctx).WithFields(logrus.Fields{
+		log.G(ctx).WithFields(log.Fields{
 			"config.Name": request.Spec.Annotations.Name,
 			"method":      "CreateConfig",
 		}).Debugf("config created")
@@ -222,7 +221,7 @@ func (s *Server) RemoveConfig(ctx context.Context, request *api.RemoveConfigRequ
 	case store.ErrNotExist:
 		return nil, status.Errorf(codes.NotFound, "config %s not found", request.ConfigID)
 	case nil:
-		log.G(ctx).WithFields(logrus.Fields{
+		log.G(ctx).WithFields(log.Fields{
 			"config.ID": request.ConfigID,
 			"method":    "RemoveConfig",
 		}).Debugf("config removed")
@@ -235,7 +234,7 @@ func (s *Server) RemoveConfig(ctx context.Context, request *api.RemoveConfigRequ
 
 func validateConfigSpec(spec *api.ConfigSpec) error {
 	if spec == nil {
-		return status.Errorf(codes.InvalidArgument, errInvalidArgument.Error())
+		return status.Error(codes.InvalidArgument, errInvalidArgument.Error())
 	}
 	if err := validateConfigOrSecretAnnotations(spec.Annotations); err != nil {
 		return err

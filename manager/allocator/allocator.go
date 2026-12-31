@@ -2,12 +2,12 @@ package allocator
 
 import (
 	"context"
+	"slices"
 	"sync"
 
-	"github.com/docker/docker/pkg/plugingetter"
 	"github.com/docker/go-events"
 	"github.com/moby/swarmkit/v2/api"
-	"github.com/moby/swarmkit/v2/manager/allocator/cnmallocator"
+	"github.com/moby/swarmkit/v2/manager/allocator/networkallocator"
 	"github.com/moby/swarmkit/v2/manager/state"
 	"github.com/moby/swarmkit/v2/manager/state/store"
 )
@@ -31,11 +31,7 @@ type Allocator struct {
 	// doneChan is closed when the allocator is finished running.
 	doneChan chan struct{}
 
-	// pluginGetter provides access to docker's plugin inventory.
-	pluginGetter plugingetter.PluginGetter
-
-	// networkConfig stores network related config for the cluster
-	networkConfig *cnmallocator.NetworkConfig
+	nwkAllocator networkallocator.NetworkAllocator
 }
 
 // taskBallot controls how the voting for task allocation is
@@ -69,19 +65,19 @@ type allocActor struct {
 
 // New returns a new instance of Allocator for use during allocation
 // stage of the manager.
-func New(store *store.MemoryStore, pg plugingetter.PluginGetter, netConfig *cnmallocator.NetworkConfig) (*Allocator, error) {
-	a := &Allocator{
+func New(store *store.MemoryStore, na networkallocator.NetworkAllocator) *Allocator {
+	if na == nil {
+		na = networkallocator.Inert{}
+	}
+	return &Allocator{
 		store: store,
 		taskBallot: &taskBallot{
 			votes: make(map[string][]string),
 		},
-		stopChan:      make(chan struct{}),
-		doneChan:      make(chan struct{}),
-		pluginGetter:  pg,
-		networkConfig: netConfig,
+		stopChan:     make(chan struct{}),
+		doneChan:     make(chan struct{}),
+		nwkAllocator: na,
 	}
-
-	return a, nil
 }
 
 // Run starts all allocator go-routines and waits for Stop to be called.
@@ -110,28 +106,19 @@ func (a *Allocator) Run(ctx context.Context) error {
 			a.registerToVote(aa.taskVoter)
 		}
 
-		// Assign a pointer for variable capture
-		aaPtr := &aa
 		actor := func() error {
-			wg.Add(1)
-			defer wg.Done()
-
 			// init might return an allocator specific context
 			// which is a child of the passed in context to hold
 			// allocator specific state
-			watch, watchCancel, err := a.init(ctx, aaPtr)
+			watch, watchCancel, err := a.init(ctx, &aa)
 			if err != nil {
 				return err
 			}
 
-			wg.Add(1)
-			go func(watch <-chan events.Event, watchCancel func()) {
-				defer func() {
-					wg.Done()
-					watchCancel()
-				}()
-				a.run(ctx, *aaPtr, watch)
-			}(watch, watchCancel)
+			wg.Go(func() {
+				defer watchCancel()
+				a.run(ctx, aa, watch)
+			})
 			return nil
 		}
 
@@ -206,11 +193,8 @@ func (a *Allocator) taskAllocateVote(voter string, id string) bool {
 	defer a.taskBallot.Unlock()
 
 	// If voter has already voted, return false
-	for _, v := range a.taskBallot.votes[id] {
-		// check if voter is in x
-		if v == voter {
-			return false
-		}
+	if slices.Contains(a.taskBallot.votes[id], voter) {
+		return false
 	}
 
 	a.taskBallot.votes[id] = append(a.taskBallot.votes[id], voter)

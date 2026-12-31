@@ -2,6 +2,7 @@ package watch
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -85,12 +86,7 @@ func TestWatch(t *testing.T) {
 	tagFilter := func(t string) events.Matcher {
 		return events.MatcherFunc(func(event events.Event) bool {
 			testEvent := event.(testEvent)
-			for _, itemTag := range testEvent.tags {
-				if t == itemTag {
-					return true
-				}
-			}
-			return false
+			return slices.Contains(testEvent.tags, t)
 		})
 	}
 
@@ -227,21 +223,19 @@ func benchmarkWatchForQueue(q *Queue, b *testing.B, nlisteners, npublishers int,
 		publishersRunning sync.WaitGroup
 	)
 
-	for i := 0; i < nlisteners; i++ {
+	eventsPerPublisher := b.N / npublishers
+	eventsPerWatcher := eventsPerPublisher * npublishers
+	for range nlisteners {
 		watchersAttached.Add(1)
-		watchersRunning.Add(1)
-		go func(n int) {
+		watchersRunning.Go(func() {
 			w, cancel := q.Watch()
 			defer cancel()
 			watchersAttached.Done()
 
-			for i := 0; i != n; i++ {
+			for range eventsPerWatcher {
 				<-w
 			}
-			if waitForWatchers {
-				watchersRunning.Done()
-			}
-		}(b.N / npublishers * npublishers)
+		})
 	}
 
 	// Wait for watchers to be in place before we start publishing events.
@@ -249,14 +243,12 @@ func benchmarkWatchForQueue(q *Queue, b *testing.B, nlisteners, npublishers int,
 
 	b.ResetTimer()
 
-	for i := 0; i < npublishers; i++ {
-		publishersRunning.Add(1)
-		go func(n int) {
-			for i := 0; i < n; i++ {
+	for range npublishers {
+		publishersRunning.Go(func() {
+			for range eventsPerPublisher {
 				q.Publish("myevent")
 			}
-			publishersRunning.Done()
-		}(b.N / npublishers)
+		})
 	}
 
 	publishersRunning.Wait()

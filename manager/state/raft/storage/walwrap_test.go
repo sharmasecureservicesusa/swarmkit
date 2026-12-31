@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/manager/encryption"
 	"github.com/stretchr/testify/require"
-	"go.etcd.io/etcd/raft/v3/raftpb"
-	"go.etcd.io/etcd/server/v3/wal/walpb"
+	"go.etcd.io/etcd/server/v3/storage/wal/walpb"
+	"go.etcd.io/raft/v3/raftpb"
 )
 
 var _ WALFactory = walCryptor{}
@@ -37,7 +38,7 @@ func makeWALData(index uint64, term uint64, state *raftpb.ConfState) ([]byte, []
 		entries = append(entries, raftpb.Entry{
 			Term:  wsn.Term + 1,
 			Index: i,
-			Data:  []byte(fmt.Sprintf("Entry %d", i)),
+			Data:  fmt.Appendf(nil, "Entry %d", i),
 		})
 	}
 
@@ -45,10 +46,8 @@ func makeWALData(index uint64, term uint64, state *raftpb.ConfState) ([]byte, []
 }
 
 func createWithWAL(t *testing.T, w WALFactory, metadata []byte, startSnap walpb.Snapshot, entries []raftpb.Entry) string {
-	walDir, err := os.MkdirTemp("", "waltests")
-	require.NoError(t, err)
-	require.NoError(t, os.RemoveAll(walDir))
-
+	t.Helper()
+	walDir := t.TempDir()
 	walWriter, err := w.Create(walDir, metadata)
 	require.NoError(t, err)
 
@@ -72,7 +71,6 @@ func TestReadAllWrappedNoEncryption(t *testing.T) {
 	}
 
 	tempdir := createWithWAL(t, OriginalWAL, metadata, snapshot, wrappedEntries)
-	defer os.RemoveAll(tempdir)
 
 	c := NewWALFactory(encryption.NoopCrypter, encryption.NoopCrypter)
 	wrapped, err := c.Open(tempdir, snapshot)
@@ -98,7 +96,6 @@ func TestReadAllNoSupportedDecrypter(t *testing.T) {
 	}
 
 	tempdir := createWithWAL(t, OriginalWAL, metadata, snapshot, entries)
-	defer os.RemoveAll(tempdir)
 
 	c := NewWALFactory(encryption.NoopCrypter, encryption.NoopCrypter)
 	wrapped, err := c.Open(tempdir, snapshot)
@@ -125,7 +122,6 @@ func TestReadAllEntryIncorrectlyEncrypted(t *testing.T) {
 	}
 
 	tempdir := createWithWAL(t, OriginalWAL, metadata, snapshot, entries)
-	defer os.RemoveAll(tempdir)
 
 	c := NewWALFactory(encryption.NoopCrypter, crypter)
 	wrapped, err := c.Open(tempdir, snapshot)
@@ -145,7 +141,6 @@ func TestSave(t *testing.T) {
 	crypter := &meowCrypter{}
 	c := NewWALFactory(crypter, encryption.NoopCrypter)
 	tempdir := createWithWAL(t, c, metadata, snapshot, entries)
-	defer os.RemoveAll(tempdir)
 
 	ogWAL, err := OriginalWAL.Open(tempdir, snapshot)
 	require.NoError(t, err)
@@ -168,16 +163,14 @@ func TestSave(t *testing.T) {
 func TestSaveEncryptionFails(t *testing.T) {
 	metadata, entries, snapshot := makeWALData(1, 1, &confState)
 
-	tempdir, err := os.MkdirTemp("", "waltests")
-	require.NoError(t, err)
-	os.RemoveAll(tempdir)
-	defer os.RemoveAll(tempdir)
+	tempdir := t.TempDir()
+	walDir := filepath.Join(tempdir, "non_existing_dir") // non existing path
 
 	// fail encrypting one of the entries, but not the first one
 	c := NewWALFactory(&meowCrypter{encryptFailures: map[string]struct{}{
 		"Entry 3": {},
 	}}, nil)
-	wrapped, err := c.Create(tempdir, metadata)
+	wrapped, err := c.Create(walDir, metadata)
 	require.NoError(t, err)
 
 	require.NoError(t, wrapped.SaveSnapshot(snapshot))
@@ -187,7 +180,7 @@ func TestSaveEncryptionFails(t *testing.T) {
 	require.NoError(t, wrapped.Close())
 
 	// no entries are written at all
-	ogWAL, err := OriginalWAL.Open(tempdir, snapshot)
+	ogWAL, err := OriginalWAL.Open(walDir, snapshot)
 	require.NoError(t, err)
 	defer ogWAL.Close()
 
@@ -196,19 +189,18 @@ func TestSaveEncryptionFails(t *testing.T) {
 	require.Empty(t, ents)
 }
 
-// If the underlying WAL returns an error when opening or creating, the error
-// is propagated up.
-func TestCreateOpenInvalidDirFails(t *testing.T) {
+// If the underlying WAL returns an error when opening, the error is
+// propagated up.
+func TestOpenInvalidDirFails(t *testing.T) {
 	c := NewWALFactory(encryption.NoopCrypter, encryption.NoopCrypter)
 
-	_, err := c.Create("/not/existing/directory", []byte("metadata"))
-	require.Error(t, err)
-
-	tempDir, err := os.MkdirTemp("", "test-migrate")
-	require.NoError(t, err)
-	defer os.RemoveAll(tempDir)
-
-	_, err = c.Open(tempDir, walpb.Snapshot{}) // invalid because no WAL file
+	tempDir := t.TempDir()
+	// using a subdirectory, as some of the code uses "filepath.Dir()"
+	// and we want to be sure we scope everything to inside the tempDir
+	// we created.
+	emptyDir := filepath.Join(tempDir, "empty_dir")
+	require.NoError(t, os.Mkdir(emptyDir, 0o700))
+	_, err := c.Open(emptyDir, walpb.Snapshot{}) // invalid because no WAL file
 	require.Error(t, err)
 }
 
@@ -219,7 +211,6 @@ func TestSaveAndRead(t *testing.T) {
 
 	c := NewWALFactory(crypter, crypter)
 	tempdir := createWithWAL(t, c, metadata, snapshot, entries)
-	defer os.RemoveAll(tempdir)
 
 	wrapped, err := c.Open(tempdir, snapshot)
 	require.NoError(t, err)
@@ -234,19 +225,30 @@ func TestSaveAndRead(t *testing.T) {
 func TestReadRepairWAL(t *testing.T) {
 	metadata, entries, snapshot := makeWALData(1, 1, &confState)
 	tempdir := createWithWAL(t, OriginalWAL, metadata, snapshot, entries)
-	defer os.RemoveAll(tempdir)
 
 	// there should only be one WAL file in there - corrupt it
 	files, err := os.ReadDir(tempdir)
 	require.NoError(t, err)
 	require.Len(t, files, 1)
 
-	fName := filepath.Join(tempdir, files[0].Name())
-	fileContents, err := os.ReadFile(fName)
-	require.NoError(t, err)
-	info, err := files[0].Info()
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(fName, fileContents[:200], info.Mode()))
+	// Corrupt the file by truncating it to replicate a broken state (partial
+	// write), but for this test, make sure that there's enough bytes left to
+	// read a record (24 bytes). The record size (recBytes) is calculated here;
+	//
+	// - https://github.com/etcd-io/etcd/blob/621cd7b9e5aa2ccf634b555e4ebe0037b8975066/server/wal/decoder.go#L83
+	// - https://github.com/etcd-io/etcd/blob/621cd7b9e5aa2ccf634b555e4ebe0037b8975066/server/wal/decoder.go#L122-L131
+	//
+	// Using a shorter length will make the test fail:
+	//
+	//	wal: max entry size limit exceeded, recBytes: 24, fileSize(200) - offset(184) - padBytes(0) = entryLimit(16)
+	//
+	// So the file should be >= 208 bytes.
+	//
+	// For further details, see:
+	//
+	// - https://github.com/etcd-io/etcd/commit/621cd7b9e5aa2ccf634b555e4ebe0037b8975066 / https://github.com/etcd-io/etcd/pull/14127 (backport of https://github.com/etcd-io/etcd/pull/14122)
+	// - https://github.com/etcd-io/etcd/issues/14114
+	require.NoError(t, os.Truncate(filepath.Join(tempdir, files[0].Name()), 300))
 
 	ogWAL, err := OriginalWAL.Open(tempdir, snapshot)
 	require.NoError(t, err)
@@ -258,6 +260,17 @@ func TestReadRepairWAL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, metadata, waldata.Metadata)
 	require.NoError(t, ogWAL.Close())
+
+	// Also run with a file beyond repair (<3.6.0)
+	tempdir = createWithWAL(t, OriginalWAL, metadata, snapshot, entries)
+	files, err = os.ReadDir(tempdir)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.NoError(t, os.Truncate(filepath.Join(tempdir, files[0].Name()), 200))
+
+	_, _, err = ReadRepairWAL(context.Background(), tempdir, snapshot, OriginalWAL)
+	// in etcd 3.6+ this is reported repairable as well
+	require.NoError(t, err)
 }
 
 func TestMigrateWALs(t *testing.T) {
@@ -270,16 +283,12 @@ func TestMigrateWALs(t *testing.T) {
 		dirs = make([]string, 2)
 	)
 
-	tempDir, err := os.MkdirTemp("", "test-migrate")
-	require.NoError(t, err)
-	defer os.RemoveAll(tempDir)
-
+	tempDir := t.TempDir()
 	for i := range dirs {
-		dirs[i] = filepath.Join(tempDir, fmt.Sprintf("walDir%d", i))
+		dirs[i] = filepath.Join(tempDir, "walDir"+strconv.Itoa(i))
 	}
 
 	origDir := createWithWAL(t, OriginalWAL, metadata, snapshot, entries)
-	defer os.RemoveAll(origDir)
 
 	// original to new
 	oldDir := origDir

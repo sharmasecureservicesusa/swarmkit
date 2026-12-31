@@ -451,7 +451,7 @@ func testHA(t *testing.T, useSpecVersion bool) {
 		}
 
 		// Prepopulate tasks from template 1
-		for i := 0; i != t1Instances; i++ {
+		for i := range t1Instances {
 			taskTemplate1.ID = fmt.Sprintf("t1id%d", i)
 			assert.NoError(t, store.CreateTask(tx, taskTemplate1))
 		}
@@ -470,7 +470,7 @@ func testHA(t *testing.T, useSpecVersion bool) {
 	defer scheduler.Stop()
 
 	t1Assignments := make(map[string]int)
-	for i := 0; i != t1Instances; i++ {
+	for range t1Instances {
 		assignment := watchAssignment(t, watch)
 		if !strings.HasPrefix(assignment.ID, "t1") {
 			t.Fatal("got assignment for different kind of task")
@@ -500,7 +500,7 @@ func testHA(t *testing.T, useSpecVersion bool) {
 	// Add a new service with two instances. They should fill the nodes
 	// that only have two tasks.
 	err = s.Update(func(tx store.Tx) error {
-		for i := 0; i != t2Instances; i++ {
+		for i := range t2Instances {
 			taskTemplate2.ID = fmt.Sprintf("t2id%d", i)
 			assert.NoError(t, store.CreateTask(tx, taskTemplate2))
 		}
@@ -509,7 +509,7 @@ func testHA(t *testing.T, useSpecVersion bool) {
 	assert.NoError(t, err)
 
 	t2Assignments := make(map[string]int)
-	for i := 0; i != t2Instances; i++ {
+	for range t2Instances {
 		assignment := watchAssignment(t, watch)
 		if !strings.HasPrefix(assignment.ID, "t2") {
 			t.Fatal("got assignment for different kind of task")
@@ -536,7 +536,7 @@ func testHA(t *testing.T, useSpecVersion bool) {
 
 	var sharedNodes [2]string
 
-	for i := 0; i != 3; i++ {
+	for range 3 {
 		assignment := watchAssignment(t, watch)
 		if !strings.HasPrefix(assignment.ID, "t1") {
 			t.Fatal("got assignment for different kind of task")
@@ -634,7 +634,7 @@ func testHA(t *testing.T, useSpecVersion bool) {
 	})
 	assert.NoError(t, err)
 
-	for i := 0; i != 4+2; i++ {
+	for range 4 + 2 {
 		assignment := watchAssignment(t, watch)
 		if strings.HasPrefix(assignment.ID, "t1") {
 			t1Assignments[assignment.NodeID]++
@@ -765,7 +765,7 @@ func testPreferences(t *testing.T, useSpecVersion bool) {
 		}
 
 		// Prepopulate tasks from template 1
-		for i := 0; i != t1Instances; i++ {
+		for i := range t1Instances {
 			taskTemplate1.ID = fmt.Sprintf("t1id%d", i)
 			assert.NoError(t, store.CreateTask(tx, taskTemplate1))
 		}
@@ -784,7 +784,7 @@ func testPreferences(t *testing.T, useSpecVersion bool) {
 	defer scheduler.Stop()
 
 	t1Assignments := make(map[string]int)
-	for i := 0; i != t1Instances; i++ {
+	for range t1Instances {
 		assignment := watchAssignment(t, watch)
 		if !strings.HasPrefix(assignment.ID, "t1") {
 			t.Fatal("got assignment for different kind of task")
@@ -1029,7 +1029,7 @@ func testMultiplePreferences(t *testing.T, useSpecVersion bool) {
 		}
 
 		// Prepopulate tasks from template 1
-		for i := 0; i != t1Instances; i++ {
+		for i := range t1Instances {
 			taskTemplate1.ID = fmt.Sprintf("t1id%d", i)
 			assert.NoError(t, store.CreateTask(tx, taskTemplate1))
 		}
@@ -1048,7 +1048,7 @@ func testMultiplePreferences(t *testing.T, useSpecVersion bool) {
 	defer scheduler.Stop()
 
 	t1Assignments := make(map[string]int)
-	for i := 0; i != t1Instances; i++ {
+	for range t1Instances {
 		assignment := watchAssignment(t, watch)
 		if !strings.HasPrefix(assignment.ID, "t1") {
 			t.Fatal("got assignment for different kind of task")
@@ -1108,6 +1108,156 @@ func testMultiplePreferences(t *testing.T, useSpecVersion bool) {
 func TestMultiplePreferences(t *testing.T) {
 	t.Run("useSpecVersion=false", func(t *testing.T) { testMultiplePreferences(t, false) })
 	t.Run("useSpecVersion=true", func(t *testing.T) { testMultiplePreferences(t, true) })
+}
+
+// TestMultiplePreferencesScaleUp is a regression test for an infinite loop
+// bug in the scheduler.
+func TestMultiplePreferencesScaleUp(t *testing.T) {
+	ctx := context.Background()
+	initialNodeSet := []*api.Node{
+		{
+			ID: "id11",
+			Status: api.NodeStatus{
+				State: api.NodeStatus_READY,
+			},
+			Spec: api.NodeSpec{
+				Annotations: api.Annotations{
+					Labels: map[string]string{
+						"az":   "dc1",
+						"rack": "r1",
+					},
+				},
+			},
+		},
+		{
+			ID: "id12",
+			Status: api.NodeStatus{
+				State: api.NodeStatus_READY,
+			},
+			Spec: api.NodeSpec{
+				Annotations: api.Annotations{
+					Labels: map[string]string{
+						"az":   "dc1",
+						"rack": "r2",
+					},
+				},
+			},
+		},
+		{
+			ID: "id21",
+			Status: api.NodeStatus{
+				State: api.NodeStatus_READY,
+			},
+			Spec: api.NodeSpec{
+				Annotations: api.Annotations{
+					Labels: map[string]string{
+						"az":   "dc2",
+						"rack": "r1",
+					},
+				},
+			},
+		},
+	}
+
+	taskTemplate1 := &api.Task{
+		DesiredState: api.TaskStateRunning,
+		ServiceID:    "service1",
+		// The service needs to have a spec version to be scheduled as a
+		// group, a necessary precondition for the scheduler
+		// infinite-loop bug.
+		SpecVersion: &api.Version{Index: 1},
+		Spec: api.TaskSpec{
+			Runtime: &api.TaskSpec_Container{
+				Container: &api.ContainerSpec{
+					Image: "v:1",
+				},
+			},
+			Placement: &api.Placement{
+				Preferences: []*api.PlacementPreference{
+					{
+						Preference: &api.PlacementPreference_Spread{
+							Spread: &api.SpreadOver{
+								SpreadDescriptor: "node.labels.az",
+							},
+						},
+					},
+					{
+						Preference: &api.PlacementPreference_Spread{
+							Spread: &api.SpreadOver{
+								SpreadDescriptor: "node.labels.rack",
+							},
+						},
+					},
+				},
+			},
+		},
+		Status: api.TaskStatus{
+			State: api.TaskStatePending,
+		},
+	}
+
+	s := store.NewMemoryStore(nil)
+	assert.NotNil(t, s)
+	defer s.Close()
+
+	t1Instances := 2
+
+	err := s.Update(func(tx store.Tx) error {
+		// Prepoulate nodes
+		for _, n := range initialNodeSet {
+			assert.NoError(t, store.CreateNode(tx, n))
+		}
+
+		// Prepopulate tasks from template 1
+		for i := range t1Instances {
+			taskTemplate1.ID = fmt.Sprintf("t1id%d", i)
+			assert.NoError(t, store.CreateTask(tx, taskTemplate1))
+		}
+
+		// Populate some running tasks to simulate a service scaling scenario
+		for node, tasks := range map[string]int{
+			"id11": 3,
+			"id12": 1,
+			"id21": 3,
+		} {
+			for i := range tasks {
+				taskTemplate1.ID = fmt.Sprintf("t1running-%s-%d", node, i)
+				taskTemplate1.NodeID = node
+				taskTemplate1.Status.State = api.TaskStateRunning
+				assert.NoError(t, store.CreateTask(tx, taskTemplate1))
+			}
+		}
+		return nil
+	})
+	assert.NoError(t, err)
+
+	scheduler := New(s)
+
+	watch, cancel := state.Watch(s.WatchQueue(), api.EventUpdateTask{})
+	defer cancel()
+
+	go func() {
+		assert.NoError(t, scheduler.Run(ctx))
+	}()
+	defer scheduler.Stop()
+
+	t1Assignments := make(map[string]int)
+	totalAssignments := 0
+	for range t1Instances {
+		assignment := watchAssignment(t, watch)
+		if !strings.HasPrefix(assignment.ID, "t1") {
+			t.Fatal("got assignment for different kind of task")
+		}
+		t1Assignments[assignment.NodeID]++
+		totalAssignments++
+	}
+
+	t.Logf("t1Assignments: %#v", t1Assignments)
+	assert.Equal(t, t1Instances, totalAssignments)
+	// It would be valid for the scheduler either assign the tasks to id12,
+	// which balances r1 and r2 of dc1, or assign the tasks to id21, which
+	// balances dc1 and dc2.
+	assert.Equal(t, 2, t1Assignments["id12"]+t1Assignments["id21"])
 }
 
 func TestSchedulerNoReadyNodes(t *testing.T) {
@@ -1256,7 +1406,7 @@ func TestSchedulerFaultyNode(t *testing.T) {
 	}()
 	defer scheduler.Stop()
 
-	for i := 0; i != 8; i++ {
+	for i := range 8 {
 		// Simulate a task failure cycle
 		newReplicatedTask := replicatedTaskTemplate.Copy()
 		newReplicatedTask.ID = identity.NewID()
@@ -1282,10 +1432,7 @@ func TestSchedulerFaultyNode(t *testing.T) {
 
 		node2Info, err := scheduler.nodeSet.nodeInfo("id2")
 		assert.NoError(t, err)
-		expectedNode2Failures := i
-		if i > 5 {
-			expectedNode2Failures = 5
-		}
+		expectedNode2Failures := min(i, 5)
 		assert.Len(t, node2Info.recentFailures[versionedService{serviceID: "service1"}], expectedNode2Failures)
 
 		node1Info, err := scheduler.nodeSet.nodeInfo("id1")
@@ -1402,7 +1549,7 @@ func TestSchedulerFaultyNodeSpecVersion(t *testing.T) {
 	}()
 	defer scheduler.Stop()
 
-	for i := 0; i != 15; i++ {
+	for i := range 15 {
 		// Simulate a task failure cycle
 		newTask := taskTemplate.Copy()
 		newTask.ID = identity.NewID()
@@ -2361,7 +2508,7 @@ func TestPreassignedTasks(t *testing.T) {
 		assert.NoError(t, scheduler.Run(ctx))
 	}()
 
-	//preassigned tasks would be processed first
+	// preassigned tasks would be processed first
 	assignment1 := watchAssignment(t, watch)
 	// task2 and task3 are preassigned to node1
 	assert.Equal(t, assignment1.NodeID, "node1")
@@ -2698,6 +2845,7 @@ func watchAssignmentFailure(t *testing.T, watch chan events.Event) *api.Task {
 }
 
 func watchAssignment(t *testing.T, watch chan events.Event) *api.Task {
+	t.Helper()
 	for {
 		select {
 		case event := <-watch:
@@ -3243,7 +3391,7 @@ func benchScheduler(b *testing.B, nodes, tasks int, networkConstraints bool) {
 
 		_ = s.Update(func(tx store.Tx) error {
 			// Create initial nodes and tasks
-			for i := 0; i < nodes; i++ {
+			for i := range nodes {
 				n := &api.Node{
 					ID: identity.NewID(),
 					Spec: api.NodeSpec{
@@ -3274,7 +3422,7 @@ func benchScheduler(b *testing.B, nodes, tasks int, networkConstraints bool) {
 					panic(err)
 				}
 			}
-			for i := 0; i < tasks; i++ {
+			for i := range tasks {
 				id := "task" + strconv.Itoa(i)
 				t := &api.Task{
 					ID:           id,
@@ -3306,7 +3454,7 @@ func benchScheduler(b *testing.B, nodes, tasks int, networkConstraints bool) {
 			return nil
 		})
 
-		for i := 0; i != tasks; i++ {
+		for range tasks {
 			<-watch
 		}
 

@@ -11,9 +11,9 @@ import (
 	"github.com/moby/swarmkit/v2/log"
 	"github.com/moby/swarmkit/v2/manager/encryption"
 	"github.com/pkg/errors"
-	"go.etcd.io/etcd/raft/v3/raftpb"
-	"go.etcd.io/etcd/server/v3/wal"
-	"go.etcd.io/etcd/server/v3/wal/walpb"
+	"go.etcd.io/etcd/server/v3/storage/wal"
+	"go.etcd.io/etcd/server/v3/storage/wal/walpb"
+	"go.etcd.io/raft/v3/raftpb"
 )
 
 // This package wraps the go.etcd.io/etcd/server/v3/storage/wal package, and encrypts
@@ -174,7 +174,11 @@ func ReadRepairWAL(
 				return nil, WALData{}, errors.Wrap(err, "failed to decrypt WAL")
 			}
 			// we can only repair ErrUnexpectedEOF and we never repair twice.
-			if repaired || err != io.ErrUnexpectedEOF {
+			if repaired || !errors.Is(err, io.ErrUnexpectedEOF) {
+				// TODO(thaJeztah): should ReadRepairWAL be updated to handle cases where
+				// some (last) of the files cannot be recovered? ("best effort" recovery?)
+				// Or should an informative error be produced to help the user (which could
+				// mean: remove the last file?). See TestReadRepairWAL for more details.
 				return nil, WALData{}, errors.Wrap(err, "irreparable WAL error")
 			}
 			if !wal.Repair(nil, walDir) {

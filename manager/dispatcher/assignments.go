@@ -7,6 +7,7 @@ import (
 	"github.com/moby/swarmkit/v2/api/equality"
 	"github.com/moby/swarmkit/v2/api/validation"
 	"github.com/moby/swarmkit/v2/identity"
+	"github.com/moby/swarmkit/v2/log"
 	"github.com/moby/swarmkit/v2/manager/drivers"
 	"github.com/moby/swarmkit/v2/manager/state/store"
 	"github.com/sirupsen/logrus"
@@ -53,7 +54,7 @@ func assignSecret(a *assignmentSet, readTx store.ReadTx, mapKey typeAndID, t *ap
 	}
 	secret, doNotReuse, err := a.secret(readTx, t, mapKey.id)
 	if err != nil {
-		a.log.WithFields(logrus.Fields{
+		a.log.WithFields(log.Fields{
 			"resource.type": "secret",
 			"secret.id":     mapKey.id,
 			"error":         err,
@@ -89,7 +90,7 @@ func assignConfig(a *assignmentSet, readTx store.ReadTx, mapKey typeAndID) {
 	a.tasksUsingDependency[mapKey] = make(map[string]struct{})
 	config := store.GetConfig(readTx, mapKey.id)
 	if config == nil {
-		a.log.WithFields(logrus.Fields{
+		a.log.WithFields(log.Fields{
 			"resource.type": "config",
 			"config.id":     mapKey.id,
 		}).Debug("config not found")
@@ -182,7 +183,7 @@ func (a *assignmentSet) releaseDependency(mapKey typeAndID, assignment *api.Assi
 
 // releaseTaskDependencies needs a store transaction because volumes have
 // associated Secrets which need to be released.
-func (a *assignmentSet) releaseTaskDependencies(readTx store.ReadTx, t *api.Task) bool {
+func (a *assignmentSet) releaseTaskDependencies(_ store.ReadTx, t *api.Task) bool {
 	var modified bool
 
 	for _, resourceRef := range t.Spec.ResourceReferences {
@@ -375,7 +376,7 @@ func (a *assignmentSet) addOrUpdateVolume(readTx store.ReadTx, v *api.Volume) bo
 	return true
 }
 
-func (a *assignmentSet) removeVolume(readTx store.ReadTx, v *api.Volume) bool {
+func (a *assignmentSet) removeVolume(_ store.ReadTx, v *api.Volume) bool {
 	if _, exists := a.volumesMap[v.ID]; !exists {
 		return false
 	}

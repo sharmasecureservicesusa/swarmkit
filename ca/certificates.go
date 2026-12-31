@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	cfcsr "github.com/cloudflare/cfssl/csr"
@@ -39,11 +40,11 @@ import (
 
 const (
 	// Security Strength Equivalence
-	//-----------------------------------
-	//| ECC  |  DH/DSA/RSA  |
-	//| 256  |     3072     |
-	//| 384  |     7680     |
-	//-----------------------------------
+	//
+	// | ECC      | DH/DSA/RSA    |
+	// |----------|---------------|
+	// | 256      | 3072          |
+	// | 384      | 7680          |
 
 	// RootKeySize is the default size of the root CA key
 	// It would be ideal for the root key to use P-384, but in P-384 is not optimized in go yet :(
@@ -134,25 +135,24 @@ type x509UnknownAuthError struct {
 //
 // Requirements:
 //
-// - [signing CA key] must be the private key for [signing CA cert], and either both or none must be provided
-//
-// - [intermediate CA1] must have the same public key and subject as [signing CA cert], because otherwise when
-//   appended to a leaf certificate, the intermediates will not form a chain (because [intermediate CA1] won't because
-//   the signer of the leaf certificate)
-// - [intermediate CA1] must be signed by [intermediate CA2], which must be signed by [intermediate CA3]
-//
-// - When we issue a certificate, the intermediates will be appended so that the certificate looks like:
-//   [leaf signed by signing CA cert][intermediate CA1][intermediate CA2][intermediate CA3]
-// - [leaf signed by signing CA cert][intermediate CA1][intermediate CA2][intermediate CA3] is guaranteed to form a
-//   valid chain from [leaf signed by signing CA cert] to one of the root certs ([signing CA cert], [CA cert1], [CA cert2])
-//   using zero or more of the intermediate certs ([intermediate CA1][intermediate CA2][intermediate CA3]) as intermediates
+//   - [signing CA key] must be the private key for [signing CA cert], and either both or none must be provided
+//   - [intermediate CA1] must have the same public key and subject as [signing CA cert], because otherwise when
+//     appended to a leaf certificate, the intermediates will not form a chain (because [intermediate CA1] won't because
+//     the signer of the leaf certificate)
+//   - [intermediate CA1] must be signed by [intermediate CA2], which must be signed by [intermediate CA3]
+//   - When we issue a certificate, the intermediates will be appended so that the certificate looks like:
+//     [leaf signed by signing CA cert][intermediate CA1][intermediate CA2][intermediate CA3]
+//   - [leaf signed by signing CA cert][intermediate CA1][intermediate CA2][intermediate CA3] is guaranteed to form a
+//     valid chain from [leaf signed by signing CA cert] to one of the root certs ([signing CA cert], [CA cert1], [CA cert2])
+//     using zero or more of the intermediate certs ([intermediate CA1][intermediate CA2][intermediate CA3]) as intermediates
 //
 // Example 1:  Simple root rotation
+//
 // - Initial state:
-// 	 - RootCA.Cert:          [Root CA1 self-signed]
-// 	 - RootCA.Intermediates: []
-// 	 - RootCA.signer.Cert:   [Root CA1 self-signed]
-// 	 - Issued TLS cert:      [leaf signed by Root CA1]
+//   - RootCA.Cert:          [Root CA1 self-signed]
+//   - RootCA.Intermediates: []
+//   - RootCA.signer.Cert:   [Root CA1 self-signed]
+//   - Issued TLS cert:      [leaf signed by Root CA1]
 //
 // - Intermediate state (during root rotation):
 //   - RootCA.Cert:          [Root CA1 self-signed]
@@ -165,7 +165,6 @@ type x509UnknownAuthError struct {
 //   - RootCA.Intermediates: []
 //   - RootCA.signer.Cert:   [Root CA2 self-signed]
 //   - Issued TLS cert:      [leaf signed by Root CA2]
-//
 type RootCA struct {
 	// Certs contains a bundle of self-signed, PEM encoded certificates for the Root CA to be used
 	// as the root of trust.
@@ -244,7 +243,7 @@ func (rca *RootCA) RequestAndSaveNewCertificates(ctx context.Context, kw KeyWrit
 	// Retry up to 5 times in case the manager we first try to contact isn't
 	// responding properly (for example, it may have just been demoted).
 	var signedCert []byte
-	for i := 0; i != 5; i++ {
+	for range 5 {
 		signedCert, err = GetRemoteSignedCertificate(ctx, csr, rca.Pool, config)
 		if err == nil {
 			break
@@ -301,7 +300,7 @@ func (rca *RootCA) RequestAndSaveNewCertificates(ctx context.Context, kw KeyWrit
 	}
 
 	var kekUpdate *KEKData
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		// ValidateCertChain will always return at least 1 cert, so indexing at 0 is safe
 		kekUpdate, err = rca.getKEKUpdate(ctx, leafCert, tlsKeyPair, config)
 		if err == nil {
@@ -332,42 +331,34 @@ func (rca *RootCA) RequestAndSaveNewCertificates(ctx context.Context, kw KeyWrit
 }
 
 func (rca *RootCA) getKEKUpdate(ctx context.Context, leafCert *x509.Certificate, keypair tls.Certificate, config CertificateRequestConfig) (*KEKData, error) {
-	var managerRole bool
-	for _, ou := range leafCert.Subject.OrganizationalUnit {
-		if ou == ManagerRole {
-			managerRole = true
-			break
-		}
+	if !slices.Contains(leafCert.Subject.OrganizationalUnit, ManagerRole) {
+		// If this is a worker, set to never encrypt. We always want to set to the lock key to nil,
+		// in case this was a manager that was demoted to a worker.
+		return &KEKData{}, nil
 	}
 
-	if managerRole {
-		mtlsCreds := credentials.NewTLS(&tls.Config{ServerName: CARole, RootCAs: rca.Pool, Certificates: []tls.Certificate{keypair}})
-		conn, err := getGRPCConnection(mtlsCreds, config.ConnBroker, config.ForceRemote)
-		if err != nil {
-			return nil, err
-		}
-
-		client := api.NewCAClient(conn.ClientConn)
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		response, err := client.GetUnlockKey(ctx, &api.GetUnlockKeyRequest{})
-		if err != nil {
-			s, _ := status.FromError(err)
-			if s.Code() == codes.Unimplemented { // if the server does not support keks, return as if no encryption key was specified
-				conn.Close(true)
-				return &KEKData{}, nil
-			}
-
-			conn.Close(false)
-			return nil, err
-		}
-		conn.Close(true)
-		return &KEKData{KEK: response.UnlockKey, Version: response.Version.Index}, nil
+	mtlsCreds := credentials.NewTLS(&tls.Config{ServerName: CARole, RootCAs: rca.Pool, Certificates: []tls.Certificate{keypair}})
+	conn, err := getGRPCConnection(mtlsCreds, config.ConnBroker, config.ForceRemote)
+	if err != nil {
+		return nil, err
 	}
 
-	// If this is a worker, set to never encrypt. We always want to set to the lock key to nil,
-	// in case this was a manager that was demoted to a worker.
-	return &KEKData{}, nil
+	client := api.NewCAClient(conn.ClientConn)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	response, err := client.GetUnlockKey(ctx, &api.GetUnlockKeyRequest{})
+	if err != nil {
+		s, _ := status.FromError(err)
+		if s.Code() == codes.Unimplemented { // if the server does not support keks, return as if no encryption key was specified
+			_ = conn.Close(true)
+			return &KEKData{}, nil
+		}
+
+		_ = conn.Close(false)
+		return nil, err
+	}
+	_ = conn.Close(true)
+	return &KEKData{KEK: response.UnlockKey, Version: response.Version.Index}, nil
 }
 
 // PrepareCSR creates a CFSSL Sign Request based on the given raw CSR and
@@ -756,7 +747,7 @@ func GetRemoteCA(ctx context.Context, d digest.Digest, connBroker *connectionbro
 		io.Copy(verifier, bytes.NewReader(response.Certificate))
 
 		if !verifier.Verified() {
-			return RootCA{}, errors.Errorf("remote CA does not match fingerprint. Expected: %s", d.Hex())
+			return RootCA{}, errors.Errorf("remote CA does not match fingerprint. Expected: %s", d.Encoded())
 		}
 	}
 
@@ -771,7 +762,7 @@ func CreateRootCA(rootCN string) (RootCA, error) {
 	// Create a simple CSR for the CA using the default CA validator and policy
 	req := cfcsr.CertificateRequest{
 		CN:         rootCN,
-		KeyRequest: &cfcsr.BasicKeyRequest{A: RootKeyAlgo, S: RootKeySize},
+		KeyRequest: &cfcsr.KeyRequest{A: RootKeyAlgo, S: RootKeySize},
 		CA:         &cfcsr.CAConfig{Expiry: RootCAExpiration},
 	}
 
@@ -921,7 +912,7 @@ func SaveRootCA(rootCA RootCA, paths CertPaths) error {
 // GenerateNewCSR returns a newly generated key and CSR signed with said key
 func GenerateNewCSR() ([]byte, []byte, error) {
 	req := &cfcsr.CertificateRequest{
-		KeyRequest: cfcsr.NewBasicKeyRequest(),
+		KeyRequest: cfcsr.NewKeyRequest(),
 	}
 
 	csr, key, err := cfcsr.ParseRequest(req)

@@ -4,12 +4,13 @@ import (
 	"reflect"
 	"time"
 
+	google_protobuf "github.com/gogo/protobuf/types"
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/api/defaults"
 	"github.com/moby/swarmkit/v2/identity"
+	"github.com/moby/swarmkit/v2/log"
 	"github.com/moby/swarmkit/v2/manager/constraint"
 	"github.com/moby/swarmkit/v2/protobuf/ptypes"
-	google_protobuf "github.com/gogo/protobuf/types"
 )
 
 // NewTask creates a new task.
@@ -119,7 +120,18 @@ func nodeMatches(s *api.Service, n *api.Node) bool {
 		return false
 	}
 
-	constraints, _ := constraint.Parse(s.Spec.Task.Placement.Constraints)
+	var pc []string
+	if s.Spec.Task.Placement != nil {
+		pc = s.Spec.Task.Placement.Constraints
+	}
+
+	constraints, err := constraint.Parse(pc)
+	if err != nil {
+		log.L.WithFields(map[string]any{
+			"error":       err,
+			"constraints": pc,
+		}).Debug("IsTaskDirty: nodeMatches: failed to parse placement constraints")
+	}
 	return constraint.NodeMatches(constraints, n)
 }
 

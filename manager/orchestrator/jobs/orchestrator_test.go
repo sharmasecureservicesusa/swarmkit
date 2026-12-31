@@ -52,7 +52,7 @@ var _ = Describe("Replicated job orchestrator", func() {
 			// Create some services. 3 replicated jobs and 1 of different
 			// service mode
 			err := s.Update(func(tx store.Tx) error {
-				for i := 0; i < 3; i++ {
+				for i := range 3 {
 					serviceReplicated := &api.Service{
 						ID: fmt.Sprintf("serviceReplicated%v", i),
 						Spec: api.ServiceSpec{
@@ -165,7 +165,7 @@ var _ = Describe("Replicated job orchestrator", func() {
 			// Create some services. Wait a moment, and then check that they
 			// are reconciled.
 			err := s.Update(func(tx store.Tx) error {
-				for i := 0; i < 3; i++ {
+				for i := range 3 {
 					service := &api.Service{
 						ID: fmt.Sprintf("service%v", i),
 						Spec: api.ServiceSpec{
@@ -193,7 +193,7 @@ var _ = Describe("Replicated job orchestrator", func() {
 
 		It("should reconcile each global job service received", func() {
 			err := s.Update(func(tx store.Tx) error {
-				for i := 0; i < 3; i++ {
+				for i := range 3 {
 					service := &api.Service{
 						ID: fmt.Sprintf("service%v", i),
 						Spec: api.ServiceSpec{
@@ -217,6 +217,89 @@ var _ = Describe("Replicated job orchestrator", func() {
 			Eventually(global.getServicesReconciled).Should(ConsistOf(
 				"service0", "service1", "service2",
 			))
+		})
+
+		When("a service is deleted", func() {
+			BeforeEach(func() {
+				err := s.Update(func(tx store.Tx) error {
+					service := &api.Service{
+						ID: "serviceDelete",
+						Spec: api.ServiceSpec{
+							Annotations: api.Annotations{
+								Name: "serviceDelete",
+							},
+							Mode: &api.ServiceSpec_ReplicatedJob{
+								ReplicatedJob: &api.ReplicatedJob{
+									MaxConcurrent:    1,
+									TotalCompletions: 1,
+								},
+							},
+						},
+					}
+
+					if err := store.CreateService(tx, service); err != nil {
+						return err
+					}
+
+					// create some tasks, like the service was actually running
+					task1 := &api.Task{
+						ID:           "task1",
+						ServiceID:    "serviceDelete",
+						DesiredState: api.TaskStateCompleted,
+						Status: api.TaskStatus{
+							State: api.TaskStateCompleted,
+						},
+					}
+
+					task2 := &api.Task{
+						ID:           "task2",
+						ServiceID:    "serviceDelete",
+						DesiredState: api.TaskStateCompleted,
+						Status: api.TaskStatus{
+							State: api.TaskStateRunning,
+						},
+					}
+
+					if err := store.CreateTask(tx, task1); err != nil {
+						return err
+					}
+					return store.CreateTask(tx, task2)
+				})
+
+				Expect(err).NotTo(HaveOccurred())
+
+				// wait for a pass through the reconciler
+				Eventually(replicated.getServicesReconciled).Should(ConsistOf(
+					"serviceDelete",
+				))
+			})
+
+			It("should remove tasks when a service is deleted", func() {
+				err := s.Update(func(tx store.Tx) error {
+					return store.DeleteService(tx, "serviceDelete")
+				})
+				Expect(err).NotTo(HaveOccurred())
+
+				Eventually(func() []*api.Task {
+					var tasks []*api.Task
+					s.View(func(tx store.ReadTx) {
+						tasks, _ = store.FindTasks(tx, store.ByServiceID("serviceDelete"))
+					})
+					return tasks
+				}).Should(SatisfyAll(
+					HaveLen(2),
+					WithTransform(
+						func(tasks []*api.Task) []api.TaskState {
+							states := []api.TaskState{}
+							for _, task := range tasks {
+								states = append(states, task.DesiredState)
+							}
+							return states
+						},
+						ConsistOf(api.TaskStateCompleted, api.TaskStateCompleted),
+					),
+				))
+			})
 		})
 
 		When("receiving task events", func() {
@@ -283,10 +366,10 @@ var _ = Describe("Replicated job orchestrator", func() {
 		It("should not reconcile anything after calling Stop", func() {
 			err := s.Update(func(tx store.Tx) error {
 				service := &api.Service{
-					ID: fmt.Sprintf("service0"),
+					ID: "service0",
 					Spec: api.ServiceSpec{
 						Annotations: api.Annotations{
-							Name: fmt.Sprintf("service0"),
+							Name: "service0",
 						},
 						Mode: &api.ServiceSpec_ReplicatedJob{
 							ReplicatedJob: &api.ReplicatedJob{},
@@ -305,10 +388,10 @@ var _ = Describe("Replicated job orchestrator", func() {
 
 			err = s.Update(func(tx store.Tx) error {
 				service := &api.Service{
-					ID: fmt.Sprintf("service1"),
+					ID: "service1",
 					Spec: api.ServiceSpec{
 						Annotations: api.Annotations{
-							Name: fmt.Sprintf("service1"),
+							Name: "service1",
 						},
 						Mode: &api.ServiceSpec_ReplicatedJob{
 							ReplicatedJob: &api.ReplicatedJob{},

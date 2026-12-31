@@ -28,6 +28,7 @@ var cannedVolume = &api.Volume{
 		Driver: &api.Driver{
 			Name: testVolumeDriver,
 		},
+		AccessibilityRequirements: &api.TopologyRequirement{},
 		// use defaults for access mode.
 		AccessMode: &api.VolumeAccessMode{
 			// use block access mode because it has no fields
@@ -212,9 +213,11 @@ func TestUpdateVolume(t *testing.T) {
 		volume = store.GetVolume(tx, volume.ID)
 	})
 
-	// for now, we can only update labels
+	// for now, we can only update labels and availability
 	spec := volume.Spec.Copy()
 	spec.Annotations.Labels = map[string]string{"foolabel": "waldo"}
+	spec.Availability = api.VolumeAvailabilityDrain
+	spec.AccessibilityRequirements = &api.TopologyRequirement{}
 
 	resp, err := ts.Client.UpdateVolume(context.Background(), &api.UpdateVolumeRequest{
 		VolumeID:      volume.ID,
@@ -361,10 +364,24 @@ func TestUpdateVolumeInvalidFields(t *testing.T) {
 					Sharing: api.VolumeSharingReadOnly,
 				}
 			},
+		}, {
+			name: "Secrets",
+			apply: func(spec *api.VolumeSpec) {
+				spec.Secrets = []*api.VolumeSecret{
+					&api.VolumeSecret{Key: "mykey", Secret: "mysecret"},
+				}
+			},
+		}, {
+			name: "CapacityRange",
+			apply: func(spec *api.VolumeSpec) {
+				spec.CapacityRange = &api.CapacityRange{
+					RequiredBytes: 120975108,
+					LimitBytes:    599999999999,
+				}
+			},
 		},
 		// TODO(dperny): we should probably be able to update volume secrets.
 	} {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			// create a new volume for each iteration, so that tests are
 			// independent
@@ -600,7 +617,6 @@ func TestListVolumesByGroup(t *testing.T) {
 			},
 		},
 	} {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			resp, err := ts.Client.ListVolumes(context.Background(), &api.ListVolumesRequest{
 				Filters: tc.filters,

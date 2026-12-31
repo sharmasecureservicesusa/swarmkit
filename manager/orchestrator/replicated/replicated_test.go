@@ -5,12 +5,12 @@ import (
 	"testing"
 	"time"
 
+	gogotypes "github.com/gogo/protobuf/types"
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/manager/orchestrator/testutils"
 	"github.com/moby/swarmkit/v2/manager/state"
 	"github.com/moby/swarmkit/v2/manager/state/store"
 	"github.com/moby/swarmkit/v2/protobuf/ptypes"
-	gogotypes "github.com/gogo/protobuf/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -406,7 +406,7 @@ func TestReplicatedScaleDown(t *testing.T) {
 	// lower Slot numbers than node3's tasks.
 
 	shutdowns := make(map[string]int)
-	for i := 0; i != 2; i++ {
+	for range 2 {
 		observedUpdateDesiredRemove := testutils.WatchTaskUpdate(t, watch)
 		assert.Equal(t, api.TaskStateRemove, observedUpdateDesiredRemove.DesiredState)
 		shutdowns[observedUpdateDesiredRemove.NodeID]++
@@ -444,7 +444,7 @@ func TestReplicatedScaleDown(t *testing.T) {
 	// is not running yet.
 
 	shutdowns = make(map[string]int)
-	for i := 0; i != 2; i++ {
+	for range 2 {
 		observedUpdateDesiredRemove := testutils.WatchTaskUpdate(t, watch)
 		assert.Equal(t, api.TaskStateRemove, observedUpdateDesiredRemove.DesiredState)
 		shutdowns[observedUpdateDesiredRemove.NodeID]++

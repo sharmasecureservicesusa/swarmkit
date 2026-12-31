@@ -4,11 +4,10 @@ import (
 	"context"
 	"net"
 
+	"github.com/docker/go-events"
 	. "github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
-	. "github.com/onsi/gomega/types"
-
-	"github.com/docker/go-events"
+	"github.com/onsi/gomega/types"
 
 	"github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/manager/state/store"
@@ -64,7 +63,7 @@ var _ = Describe("Manager", func() {
 			plugins: map[string]*fakePlugin{},
 		}
 		pluginGetter = &testutils.FakePluginGetter{
-			Plugins: map[string]*testutils.FakeCompatPlugin{},
+			Plugins: map[string]*testutils.FakePlugin{},
 		}
 
 		s = store.NewMemoryStore(nil)
@@ -109,14 +108,14 @@ var _ = Describe("Manager", func() {
 
 	When("starting up", func() {
 		BeforeEach(func() {
-			pluginGetter.Plugins["newPlugin"] = &testutils.FakeCompatPlugin{
+			pluginGetter.Plugins["newPlugin"] = &testutils.FakePlugin{
 				PluginName: "newPlugin",
 				PluginAddr: &net.UnixAddr{
 					Net:  "unix",
 					Name: "unix:///whatever.sock",
 				},
 			}
-			pluginGetter.Plugins["differentPlugin"] = &testutils.FakeCompatPlugin{
+			pluginGetter.Plugins["differentPlugin"] = &testutils.FakePlugin{
 				PluginName: "differentPlugin",
 				PluginAddr: &net.UnixAddr{
 					Net:  "unix",
@@ -234,14 +233,14 @@ var _ = Describe("Manager", func() {
 
 	When("a volume is created", func() {
 		BeforeEach(func() {
-			pluginGetter.Plugins["somePlugin"] = &testutils.FakeCompatPlugin{
+			pluginGetter.Plugins["somePlugin"] = &testutils.FakePlugin{
 				PluginName: "somePlugin",
 				PluginAddr: &net.UnixAddr{
 					Net:  "unix",
 					Name: "unix:///whatever.sock",
 				},
 			}
-			pluginGetter.Plugins["someOtherPlugin"] = &testutils.FakeCompatPlugin{
+			pluginGetter.Plugins["someOtherPlugin"] = &testutils.FakePlugin{
 				PluginName: "someOtherPlugin",
 				PluginAddr: &net.UnixAddr{
 					Net:  "unix",
@@ -298,14 +297,14 @@ var _ = Describe("Manager", func() {
 
 	Describe("managing node inventory", func() {
 		BeforeEach(func() {
-			pluginGetter.Plugins["newPlugin"] = &testutils.FakeCompatPlugin{
+			pluginGetter.Plugins["newPlugin"] = &testutils.FakePlugin{
 				PluginName: "newPlugin",
 				PluginAddr: &net.UnixAddr{
 					Net:  "unix",
 					Name: "unix:///whatever.sock",
 				},
 			}
-			pluginGetter.Plugins["differentPlugin"] = &testutils.FakeCompatPlugin{
+			pluginGetter.Plugins["differentPlugin"] = &testutils.FakePlugin{
 				PluginName: "differentPlugin",
 				PluginAddr: &net.UnixAddr{
 					Net:  "unix",
@@ -470,7 +469,7 @@ var _ = Describe("Manager", func() {
 			v1 *api.Volume
 		)
 		BeforeEach(func() {
-			pluginGetter.Plugins["plug1"] = &testutils.FakeCompatPlugin{
+			pluginGetter.Plugins["plug1"] = &testutils.FakePlugin{
 				PluginName: "plug1",
 				PluginAddr: &net.UnixAddr{
 					Net:  "unix",
@@ -575,7 +574,7 @@ var _ = Describe("Manager", func() {
 
 			// node1 and node2 should be published, and node3 and node4 should
 			// be deleted
-			haveBeenPublished := func() GomegaMatcher {
+			haveBeenPublished := func() types.GomegaMatcher {
 				return WithTransform(
 					func(v *api.Volume) []*api.VolumePublishStatus {
 						if v == nil {
@@ -667,7 +666,7 @@ var _ = Describe("Manager", func() {
 
 	Describe("removing a Volume", func() {
 		BeforeEach(func() {
-			pluginGetter.Plugins["plug"] = &testutils.FakeCompatPlugin{
+			pluginGetter.Plugins["plug"] = &testutils.FakePlugin{
 				PluginName: "plug",
 				PluginAddr: &net.UnixAddr{
 					Net:  "unix",

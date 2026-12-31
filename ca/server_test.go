@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -22,7 +21,6 @@ import (
 	"github.com/moby/swarmkit/v2/testutils"
 	"github.com/opencontainers/go-digest"
 	"github.com/pkg/errors"
-	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -431,8 +429,9 @@ type clusterObjToUpdate struct {
 	externalCertSignedBy []byte
 }
 
-// When the SecurityConfig is updated with a new TLS keypair, the server automatically uses that keypair to contact
-// the external CA
+// TestServerExternalCAGetsTLSKeypairUpdates tests that when the SecurityConfig
+// is updated with a new TLS keypair, the server automatically uses that
+// keypair to contact the external CA
 func TestServerExternalCAGetsTLSKeypairUpdates(t *testing.T) {
 	t.Parallel()
 
@@ -475,12 +474,13 @@ func TestServerExternalCAGetsTLSKeypairUpdates(t *testing.T) {
 	require.NoError(t, testutils.PollFuncWithTimeout(nil, func() error {
 		externalCA := tc.CAServer.ExternalCA()
 		// wait for the credentials for the external CA to update
+		log.G(tc.Context).Warn("making external CA sign request")
 		if _, err = externalCA.Sign(tc.Context, req); err == nil {
 			return errors.New("external CA creds haven't updated yet to be invalid")
 		}
 		return nil
 	}, 2*time.Second))
-	require.Contains(t, errors.Cause(err).Error(), "remote error: tls: bad certificate")
+	require.Contains(t, errors.Cause(err).Error(), "remote error: tls: expired certificate")
 }
 
 func TestCAServerUpdateRootCA(t *testing.T) {
@@ -1170,17 +1170,14 @@ func TestRootRotationReconciliationRace(t *testing.T) {
 		t:  t,
 	}
 
-	tempDir, err := os.MkdirTemp("", "competing-ca-server")
-	require.NoError(t, err)
-	defer os.RemoveAll(tempDir)
-
 	var (
 		otherServers   = make([]*ca.Server, 5)
 		serverContexts = make([]context.Context, 5)
 		paths          = make([]*ca.SecurityConfigPaths, 5)
 	)
 
-	for i := 0; i < 5; i++ { // to make sure we get some collision
+	tempDir := t.TempDir()
+	for i := range 5 { // to make sure we get some collision
 		// start a competing CA server
 		paths[i] = ca.NewConfigPaths(filepath.Join(tempDir, fmt.Sprintf("%d", i)))
 
@@ -1191,7 +1188,7 @@ func TestRootRotationReconciliationRace(t *testing.T) {
 		// offset each server's reconciliation interval somewhat so that some will
 		// pre-empt others
 		otherServers[i].SetRootReconciliationInterval(time.Millisecond * time.Duration((i+1)*10))
-		serverContexts[i] = log.WithLogger(tc.Context, log.G(tc.Context).WithFields(logrus.Fields{
+		serverContexts[i] = log.WithLogger(tc.Context, log.G(tc.Context).WithFields(log.Fields{
 			"otherCAServer": i,
 		}))
 		startCAServer(serverContexts[i], otherServers[i])
@@ -1205,18 +1202,19 @@ func TestRootRotationReconciliationRace(t *testing.T) {
 	}
 
 	nodes := make(map[string]*api.Node)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		nodeID := fmt.Sprintf("%d", i)
 		nodes[nodeID] = getFakeAPINode(t, nodeID, api.IssuanceStateIssued, oldNodeTLSInfo, true)
 	}
 	rt.convergeWantedNodes(nodes, "setting up nodes for root rotation race condition test")
 
 	var rotationCert, rotationKey []byte
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		var (
 			rotationCrossSigned []byte
 			rotationTLSInfo     *api.NodeTLSInfo
 			caRootCA            ca.RootCA
+			err                 error
 		)
 		rotationCert, rotationKey, err = cautils.CreateRootCertAndKey(fmt.Sprintf("root cn %d", i))
 		require.NoError(t, err)

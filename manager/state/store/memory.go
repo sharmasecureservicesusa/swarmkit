@@ -16,7 +16,6 @@ import (
 	gogotypes "github.com/gogo/protobuf/types"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/moby/swarmkit/v2/api"
-	pb "github.com/moby/swarmkit/v2/api"
 	"github.com/moby/swarmkit/v2/manager/state"
 	"github.com/moby/swarmkit/v2/watch"
 )
@@ -180,7 +179,7 @@ func (s *MemoryStore) Close() error {
 	return s.queue.Close()
 }
 
-func fromArgs(args ...interface{}) ([]byte, error) {
+func fromArgs(args ...any) ([]byte, error) {
 	if len(args) != 1 {
 		return nil, fmt.Errorf("must provide only a single argument")
 	}
@@ -193,7 +192,7 @@ func fromArgs(args ...interface{}) ([]byte, error) {
 	return []byte(arg), nil
 }
 
-func prefixFromArgs(args ...interface{}) ([]byte, error) {
+func prefixFromArgs(args ...any) ([]byte, error) {
 	val, err := fromArgs(args...)
 	if err != nil {
 		return nil, err
@@ -589,16 +588,16 @@ func (tx *tx) create(table string, o api.StoreObject) error {
 		return ErrExist
 	}
 
-	copy := o.CopyStoreObject()
-	meta := copy.GetMeta()
+	cp := o.CopyStoreObject()
+	meta := cp.GetMeta()
 	if err := touchMeta(&meta, tx.curVersion); err != nil {
 		return err
 	}
-	copy.SetMeta(meta)
+	cp.SetMeta(meta)
 
-	err := tx.memDBTx.Insert(table, copy)
+	err := tx.memDBTx.Insert(table, cp)
 	if err == nil {
-		tx.changelist = append(tx.changelist, copy.EventCreate())
+		tx.changelist = append(tx.changelist, cp.EventCreate())
 		o.SetMeta(meta)
 	}
 	return err
@@ -620,15 +619,15 @@ func (tx *tx) update(table string, o api.StoreObject) error {
 		}
 	}
 
-	copy := o.CopyStoreObject()
+	cp := o.CopyStoreObject()
 	if err := touchMeta(&meta, tx.curVersion); err != nil {
 		return err
 	}
-	copy.SetMeta(meta)
+	cp.SetMeta(meta)
 
-	err := tx.memDBTx.Insert(table, copy)
+	err := tx.memDBTx.Insert(table, cp)
 	if err == nil {
-		tx.changelist = append(tx.changelist, copy.EventUpdate(oldN))
+		tx.changelist = append(tx.changelist, cp.EventUpdate(oldN))
 		o.SetMeta(meta)
 	}
 	return err
@@ -855,8 +854,8 @@ func (tx readTx) find(table string, by By, checkType func(By) error, appendResul
 }
 
 // Save serializes the data in the store.
-func (s *MemoryStore) Save(tx ReadTx) (*pb.StoreSnapshot, error) {
-	var snapshot pb.StoreSnapshot
+func (s *MemoryStore) Save(tx ReadTx) (*api.StoreSnapshot, error) {
+	var snapshot api.StoreSnapshot
 	for _, os := range objectStorers {
 		if err := os.Save(tx, &snapshot); err != nil {
 			return nil, err
@@ -868,7 +867,7 @@ func (s *MemoryStore) Save(tx ReadTx) (*pb.StoreSnapshot, error) {
 
 // Restore sets the contents of the store to the serialized data in the
 // argument.
-func (s *MemoryStore) Restore(snapshot *pb.StoreSnapshot) error {
+func (s *MemoryStore) Restore(snapshot *api.StoreSnapshot) error {
 	return s.updateLocal(func(tx Tx) error {
 		for _, os := range objectStorers {
 			if err := os.Restore(tx, snapshot); err != nil {
@@ -913,7 +912,7 @@ func ViewAndWatch(store *MemoryStore, cb func(ReadTx) error, specifiers ...api.E
 // from "version", and new events until the channel is closed. If "version"
 // is nil, this function is equivalent to
 //
-//     state.Watch(store.WatchQueue(), specifiers...).
+//	state.Watch(store.WatchQueue(), specifiers...).
 //
 // If the log has been compacted and it's not possible to produce the exact
 // set of events leading from "version" to the current state, this function
@@ -937,7 +936,7 @@ func WatchFrom(store *MemoryStore, version *api.Version, specifiers ...api.Event
 		cancelWatch func()
 	)
 	// Using Update to lock the store
-	err := store.Update(func(tx Tx) error {
+	err := store.Update(func(_ Tx) error {
 		// Get current version
 		curVersion = store.proposer.GetVersion()
 		// Start the watch with the store locked so events cannot be
